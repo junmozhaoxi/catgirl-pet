@@ -1,0 +1,25 @@
+# ==========================================
+# Catgirl Desktop Pet (Windows 10/11) 依赖清单
+# 安装方式：
+#   python -m venv .venv
+#   .venv\Scripts\pip install -r requirements.txt
+# ==========================================
+
+# --- 最小核心运行依赖（桌面 UI / LLM / 截屏陪看 / 录音 / Edge-TTS 兜底）---
+PySide6>=6.7.0
+httpx>=0.27.0
+pillow>=10.0.0
+numpy>=1.26.0
+scipy>=1.11.0
+psutil>=5.9.0
+mss>=9.0.0
+sounddevice>=0.4.6
+PyAudioWPatch>=0.2.12
+edge-tts>=6.1.12
+
+# --- 可选：本地 0 显存 CPU 语音识别（SenseVoiceSmall，推荐）---
+# 下载模型请运行：python tools/download_sensevoice.py
+sherpa-onnx>=1.10.0
+
+# --- 可选：本地 faster-whisper 备选方案（如仅用 SenseVoice 或云端 STT 可注释掉）---
+# faster-whisper>=1.1.0

@@ -1,0 +1,1066 @@
+"""OpenAI-compatible LLM client with emotion tag parsing and graceful error fallback."""
+
+from __future__ import annotations
+
+import base64
+from datetime import datetime, timedelta
+import json
+import os
+from pathlib import Path
+import re
+import threading
+from typing import Any
+from urllib.parse import urlparse
+
+import httpx
+
+VALID_EMOTIONS = ("开心", "吐槽", "思考", "委屈", "困", "惊讶")
+VALID_ACTIONS = (
+    "sit",
+    "sleep",
+    "stand",
+    "edge_sit",
+    "edge_peek",
+    "walk_left",
+    "walk_right",
+    "walk_center",
+    "walk_cursor",
+    "walk_dodge",
+    "walk_corner",
+)
+ACTION_TAG_RE = re.compile(
+    r"[`*_\s]*[\[【]\s*ACTION\s*[:：]\s*(sit|sleep|stand|edge_sit|edge_peek|walk_left|walk_right|walk_center|walk_cursor|walk_dodge|walk_corner)\s*[\]】][`*_\s]*",
+    re.IGNORECASE,
+)
+VALID_GAME_ACTIONS = (
+    "heal",
+    "shoot",
+    "scout",
+    "feed",
+    "cheer",
+    "toggle_auto",
+    "toggle_orb",
+)
+GAME_ACTION_TAG_RE = re.compile(
+    r"[`*_\s]*[\[【]\s*(?:GAME_)?ACTION\s*[:：]\s*(heal|shoot|scout|feed|cheer|toggle_auto|toggle_orb)\s*[\]】][`*_\s]*",
+    re.IGNORECASE,
+)
+_EMOTION_ALIAS_MAP = {
+    "开心": "开心",
+    "高兴": "开心",
+    "大笑": "开心",
+    "笑死": "开心",
+    "兴奋": "开心",
+    "激动": "开心",
+    "吐槽": "吐槽",
+    "无语": "吐槽",
+    "无奈": "吐槽",
+    "调侃": "吐槽",
+    "坏笑": "吐槽",
+    "思考": "思考",
+    "严肃": "思考",
+    "感慨": "思考",
+    "沉思": "思考",
+    "委屈": "委屈",
+    "心酸": "委屈",
+    "感动": "委屈",
+    "难过": "委屈",
+    "泪目": "委屈",
+    "破防": "委屈",
+    "哭": "委屈",
+    "困": "困",
+    "疲惫": "困",
+    "打哈欠": "困",
+    "惊讶": "惊讶",
+    "震惊": "惊讶",
+    "吓一跳": "惊讶",
+    "震撼": "惊讶",
+}
+_WRAP = r"[`*_\s]*"
+EMOTION_PREFIX_RE = re.compile(
+    rf"^{_WRAP}[\[【]\s*([^\[\]【】\s]{{1,6}})\s*[\]】]{_WRAP}[:：\-—]*\s*"
+)
+SKIP_REPLY_RE = re.compile(
+    rf"^{_WRAP}(?:[\[【]\s*跳过\s*[\]】]|跳过[。！!～~]*){_WRAP}$"
+)
+
+
+def is_skip_reply(raw_text: str) -> bool:
+    """Return True if the model decided to stay silent on this watch tick."""
+    return bool(SKIP_REPLY_RE.match((raw_text or "").strip()))
+
+
+def _extract_message_content(msg: dict[str, Any]) -> tuple[str, str]:
+    """Extract (content_text, reasoning_text) from OpenAI-compatible message dicts."""
+    raw_content = msg.get("content")
+    content_text = ""
+    if isinstance(raw_content, str):
+        content_text = raw_content.strip()
+    elif isinstance(raw_content, list):
+        parts: list[str] = []
+        for block in raw_content:
+            if isinstance(block, dict):
+                txt = block.get("text")
+                if isinstance(txt, str) and txt.strip():
+                    parts.append(txt.strip())
+            elif isinstance(block, str) and block.strip():
+                parts.append(block.strip())
+        content_text = " ".join(parts).strip()
+
+    raw_reasoning = msg.get("reasoning_content")
+    reasoning_text = raw_reasoning.strip() if isinstance(raw_reasoning, str) else ""
+    return content_text, reasoning_text
+
+
+def _summarize_reasoning_fallback(reasoning_text: str, max_chars: int = 120) -> str:
+    """Take the tail sentences of reasoning_content as a concise fallback when content is empty."""
+    cleaned = re.sub(r"\s+", " ", (reasoning_text or "")).strip()
+    if not cleaned:
+        return ""
+    sentences = [s.strip() for s in re.split(r"(?<=[。！？!?\.])\s*", cleaned) if s.strip()]
+    if sentences:
+        picked: list[str] = []
+        total = 0
+        for s in reversed(sentences):
+            if picked and total + len(s) > max_chars:
+                break
+            picked.append(s)
+            total += len(s)
+            if len(picked) >= 2:
+                break
+        tail = "".join(reversed(picked)).strip()
+        if tail:
+            return tail[:max_chars]
+    return cleaned[-max_chars:]
+
+
+def _parse_json_object(raw: str) -> dict[str, Any] | None:
+    """Parse JSON object from model output, tolerating code fences, unescaped newlines, or truncation."""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s*```$", "", text).strip()
+
+    for candidate in (text,):
+        try:
+            obj = json.loads(candidate, strict=False)
+            if isinstance(obj, dict):
+                return obj
+        except Exception:
+            pass
+
+    m = re.search(r"\{.*\}", text, re.DOTALL)
+    if m:
+        try:
+            obj = json.loads(m.group(0), strict=False)
+            if isinstance(obj, dict):
+                return obj
+        except Exception:
+            pass
+
+    # Regex fallback for minor quote/truncation errors in key string fields
+    extracted: dict[str, Any] = {}
+    for key in ("title", "content", "summary", "mood"):
+        km = re.search(
+            rf'"{key}"\s*:\s*"(.*?)"(?=\s*,\s*"[a-zA-Z_]+"\s*:|\s*\}}|$)',
+            text,
+            re.DOTALL,
+        )
+        if not km:
+            # Handle truncated JSON where the closing quote of summary/content was cut off
+            km = re.search(rf'"{key}"\s*:\s*"([^"]+)$', text, re.DOTALL)
+        if km:
+            val = km.group(1).replace('\\"', '"').replace("\\n", "\n").strip()
+            if val:
+                extracted[key] = val
+    tm = re.search(r'"(?:tags|topics)"\s*:\s*\[(.*?)\]', text, re.DOTALL)
+    if tm:
+        extracted_list = re.findall(r'"([^"]+)"', tm.group(1))
+        if extracted_list:
+            key_list = "tags" if '"tags"' in text else "topics"
+            extracted[key_list] = extracted_list
+    return extracted if extracted else None
+
+
+def extract_game_action_tag(raw_text: str) -> tuple[str | None, str]:
+    """Extract optional [GAME_ACTION:xxx] tag anywhere in the reply and strip all occurrences cleanly."""
+    text = (raw_text or "").strip()
+    if not text:
+        return None, ""
+    found: str | None = None
+    for m in GAME_ACTION_TAG_RE.finditer(text):
+        act = m.group(1).lower()
+        if act in VALID_GAME_ACTIONS:
+            found = act
+            break
+    cleaned = GAME_ACTION_TAG_RE.sub(" ", text).strip()
+    cleaned = re.sub(r"\s{2,}", " ", cleaned)
+    return found, cleaned
+
+
+def extract_action_tag(raw_text: str) -> tuple[str | None, str]:
+    """Extract optional [ACTION:xxx] tag anywhere in the reply and strip all occurrences cleanly."""
+    text = (raw_text or "").strip()
+    if not text:
+        return None, ""
+    found: str | None = None
+    for m in ACTION_TAG_RE.finditer(text):
+        act = m.group(1).lower()
+        if act in VALID_ACTIONS:
+            found = act
+            break
+    cleaned = ACTION_TAG_RE.sub(" ", text).strip()
+    cleaned = re.sub(r"\s{2,}", " ", cleaned)
+    return found, cleaned
+
+
+def parse_action_and_emotion(raw_text: str) -> tuple[str | None, str, str]:
+    """Extract optional [ACTION:xxx] or [GAME_ACTION:xxx] and leading [emotion] tag."""
+    game_action, stripped = extract_game_action_tag(raw_text)
+    desk_action, stripped = extract_action_tag(stripped)
+    emotion, clean_text = parse_emotion_reply(stripped)
+    return (game_action or desk_action), emotion, clean_text
+
+
+def parse_emotion_reply(raw_text: str) -> tuple[str, str]:
+    """Extract leading [emotion] tag (even if wrapped in backticks/bold) and return (emotion, clean_text)."""
+    _, text = extract_game_action_tag(raw_text)
+    _, text = extract_action_tag(text)
+    if is_skip_reply(text):
+        return "跳过", ""
+
+    detected_emotion: str | None = None
+    # Strip one or more leading bracketed tags like `[思考]`, **[吐槽]**, 【委屈】
+    for _ in range(3):
+        match = EMOTION_PREFIX_RE.match(text)
+        if not match:
+            break
+        raw_tag = match.group(1).strip()
+        if raw_tag == "跳过":
+            return "跳过", ""
+        mapped = _EMOTION_ALIAS_MAP.get(raw_tag)
+        if mapped is not None or len(raw_tag) <= 4:
+            if detected_emotion is None and mapped is not None:
+                detected_emotion = mapped
+            text = text[match.end() :].strip()
+        else:
+            break
+
+    return (detected_emotion or "开心"), (text or "嗯？")
+
+
+def strip_emotion_prefix(text: str) -> str:
+    """Remove any leading bracketed emotion/skip tags (including backtick/bold wrapped ones)."""
+    _, clean = parse_emotion_reply(text)
+    if clean == "嗯？" and not (text or "").strip():
+        return ""
+    # Re-check in case parse_emotion_reply returned placeholder for tag-only strings
+    raw = (text or "").strip()
+    cur = raw
+    for _ in range(3):
+        m = EMOTION_PREFIX_RE.match(cur)
+        if not m:
+            break
+        cur = cur[m.end() :].strip()
+    return cur
+
+
+def _smart_truncate(text: str, max_len: int = 36) -> str:
+    """Truncate cleanly at a sentence or punctuation boundary without breaking quotes or mid-word."""
+    clean = re.sub(r"\s+", " ", (text or "")).strip()
+    if len(clean) <= max_len:
+        return clean
+
+    head = clean[: max_len + 1]
+    closers = "”’」』）)"
+    # Prefer outer sentence boundary (。！？!?) then clause boundary (；;，,、— )
+    for punct_group, min_ratio in (("。！？!?", 0.45), ("；;，,、— ", 0.50)):
+        best = -1
+        for i in range(len(head) - 1, -1, -1):
+            ch = head[i]
+            if ch not in punct_group:
+                continue
+            # Ignore punctuation that sits inside an unclosed quotation (e.g. “我徒弟！！”)
+            prefix = head[:i]
+            if prefix.count("“") > prefix.count("”") or prefix.count("「") > prefix.count("」"):
+                continue
+            end_pos = i + 1
+            # Include immediately following closing quote/bracket if it fits
+            while end_pos < len(head) and head[end_pos] in closers:
+                end_pos += 1
+            if end_pos <= max_len + 1 and end_pos >= int(max_len * min_ratio):
+                best = end_pos
+                break
+        if best > 0:
+            snippet = head[:best].rstrip("，,、；;— ")
+            if best < len(clean) and snippet and snippet[-1] not in "。！？!?…～~":
+                snippet += "…"
+            return snippet
+
+    return clean[: max(6, max_len - 1)].rstrip("，,、；;— “「(") + "…"
+
+
+def _sanitize_summary_subject(summary: str) -> str:
+    """Normalize accidental '主人' companion phrasing back to '用户'."""
+    out = re.sub(r"\s+", " ", (summary or "")).strip()
+    out = re.sub(r"陪主人(?=[看聊玩刷听等])", "陪用户", out)
+    out = re.sub(r"和主人(?=[一起看聊玩])", "和用户", out)
+    out = re.sub(r"与主人(?=[一起看聊玩])", "与用户", out)
+    return out
+
+
+class LLMClient:
+    """Thin OpenAI-compatible chat completions wrapper for deepseek-flash / any compatible model."""
+
+    def __init__(self, get_cfg_fn: Any) -> None:
+        self._get_cfg = get_cfg_fn
+        self._http = httpx.Client(
+            limits=httpx.Limits(max_connections=12, max_keepalive_connections=6),
+        )
+
+    def close(self) -> None:
+        try:
+            self._http.close()
+        except Exception:
+            pass
+
+    def _build_params(self) -> tuple[str, str, str, float, int, float]:
+        cfg, secrets = self._get_cfg()
+        chat = cfg.get("chat_model", {})
+        base_url = str(chat.get("base_url") or "https://api.deepseek.com/v1").rstrip("/")
+        model = str(chat.get("model") or "deepseek-flash").strip()
+        api_key = str(secrets.get("chat_api_key") or "").strip()
+        temperature = float(chat.get("temperature", 0.75))
+        max_tokens = int(chat.get("max_tokens", 220))
+        timeout_sec = float(chat.get("timeout_sec", 30))
+        return base_url, model, api_key, temperature, max_tokens, timeout_sec
+
+    def chat_with_action(
+        self,
+        messages: list[dict[str, str]],
+        max_tokens_override: int | None = None,
+        temperature_override: float | None = None,
+    ) -> tuple[str | None, str, str]:
+        """Send chat completion request and return (action, emotion, clean_reply) without raising."""
+        base_url, model, api_key, temperature, max_tokens, timeout_sec = self._build_params()
+        if not api_key:
+            return (
+                None,
+                "委屈",
+                "还没有填 API Key 呢！右键点我打开「设置」把密钥填好，或者写进 data/secrets.json，我就能陪你说话啦。",
+            )
+
+        url = f"{base_url}/chat/completions"
+        payload = {
+            "model": model,
+            "messages": messages,
+            "temperature": temperature if temperature_override is None else temperature_override,
+            "max_tokens": max_tokens if max_tokens_override is None else max_tokens_override,
+        }
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        }
+        try:
+            resp = self._http.post(url, headers=headers, json=payload, timeout=timeout_sec)
+            if resp.status_code == 401:
+                return None, "委屈", "API Key 好像没通过认证（401），检查一下设置里的密钥和 Base URL 吧。"
+            if resp.status_code == 429:
+                return None, "委屈", "请求太快或者额度到上限了（429），稍微缓几秒再喊我～"
+            if resp.status_code >= 400:
+                detail = resp.text[:120].replace("\n", " ")
+                return None, "委屈", f"模型接口报错了（HTTP {resp.status_code}）：{detail}"
+            data = resp.json()
+            record_usage(model, data.get("usage"))
+            content = data["choices"][0]["message"]["content"]
+            return parse_action_and_emotion(content)
+        except httpx.TimeoutException:
+            return None, "委屈", "刚刚等模型回话超时了，要不看下网络或代理是不是晃了一下？"
+        except httpx.RequestError:
+            return None, "委屈", "刚刚没连上模型接口，检查下网络或者代理开没开呀～"
+        except (KeyError, IndexError, TypeError, json.JSONDecodeError):
+            return None, "委屈", "接口返回的数据格式有点奇怪，我没拆明白……检查下模型名和 Base URL 对不对吧。"
+
+    def chat(
+        self,
+        messages: list[dict[str, str]],
+        max_tokens_override: int | None = None,
+        temperature_override: float | None = None,
+    ) -> tuple[str, str]:
+        """Send chat completion request and return (emotion, clean_reply) without raising."""
+        _action, emotion, reply = self.chat_with_action(
+            messages,
+            max_tokens_override=max_tokens_override,
+            temperature_override=temperature_override,
+        )
+        return emotion, reply
+
+    def _resolve_vision_params(self) -> tuple[bool, str, str, str, int, float, str]:
+        cfg, secrets = self._get_cfg()
+        brain_mode = str(cfg.get("brain_mode") or "dual").strip().lower()
+        vis = cfg.get("vision_model", {})
+        chat = cfg.get("chat_model", {})
+        if brain_mode == "single_multimodal":
+            base_url = str(chat.get("base_url") or "").strip().rstrip("/")
+            model = str(chat.get("model") or "").strip()
+            vis_key = str(secrets.get("chat_api_key") or "").strip()
+            max_tokens = int(vis.get("max_tokens", 1024))
+            timeout_sec = float(chat.get("timeout_sec", 30))
+            detail = str(vis.get("detail") or "high").strip()
+            if detail not in ("low", "high", "auto"):
+                detail = "high"
+            return True, base_url, model, vis_key, max_tokens, timeout_sec, detail
+
+        enabled = bool(vis.get("enabled", False))
+        base_url = str(vis.get("base_url") or "").strip().rstrip("/")
+        model = str(vis.get("model") or "").strip()
+        vis_key = str(secrets.get("vision_api_key") or "").strip()
+        chat_base = str(chat.get("base_url") or "").strip().rstrip("/")
+        if not vis_key and base_url and chat_base and base_url == chat_base:
+            vis_key = str(secrets.get("chat_api_key") or "").strip()
+        max_tokens = int(vis.get("max_tokens", 1024))
+        timeout_sec = float(vis.get("timeout_sec", 25))
+        detail = str(vis.get("detail") or "low").strip()
+        if detail not in ("low", "high", "auto"):
+            detail = "low"
+        return enabled, base_url, model, vis_key, max_tokens, timeout_sec, detail
+
+    def is_vision_ready(self) -> tuple[bool, str]:
+        """Return (ready, human_status) for the optional vision_model."""
+        enabled, base_url, model, api_key, _, _, _ = self._resolve_vision_params()
+        if not enabled:
+            return False, "视觉眼未开启（可在「设置 → 大脑与视觉」勾选启用）"
+        if not base_url or not model:
+            return False, "视觉眼 Base URL 或模型名还没填好"
+        if not api_key:
+            return False, "视觉眼 API Key 还没填（可在「设置 → 大脑与视觉」填入）"
+        return True, f"已就绪（{model}）"
+
+    def describe_frame(
+        self,
+        jpeg_bytes: bytes,
+        window_title: str = "",
+        transcript_hint: str = "",
+    ) -> tuple[bool, str]:
+        """Use the lightweight vision_model to describe a video/screen frame objectively in 1-2 sentences."""
+        ready, reason = self.is_vision_ready()
+        if not ready:
+            return False, reason
+        if not jpeg_bytes:
+            return False, "画面为空，没法看清哦。"
+
+        _, base_url, model, api_key, max_tokens, timeout_sec, detail = self._resolve_vision_params()
+        b64 = base64.b64encode(jpeg_bytes).decode("ascii")
+        hint_parts = []
+        if window_title:
+            hint_parts.append(f"窗口标题：《{window_title[:80]}》")
+        if transcript_hint:
+            hint_parts.append(f"刚听到的声音/台词：{transcript_hint[:100]}")
+        hint_block = "\n".join(hint_parts)
+
+        prompt_text = (
+            "请用1～2句简短中文（75字以内）客观描述这张画面正在发生什么：\n"
+            "优先描述正片画面主体、人物神态动作、场景变化与正片字幕；"
+            "屏幕弹幕仅在有极突出且呼应主线剧情的 1 条时顺带提一句，不要堆砌照抄弹幕。\n"
+            "不要角色扮演，也不要加主观评价。\n"
+            + (f"{hint_block}\n" if hint_block else "")
+        ).strip()
+
+        model_low = model.lower()
+        effective_max_tokens = max(max_tokens, 512)
+        extra_opts: dict[str, Any] = {}
+        if model_low.startswith("glm-5"):
+            effective_max_tokens = max(max_tokens, 1024)
+            extra_opts["reasoning_effort"] = "low"
+        elif any(tag in model_low for tag in ("glm-4.6v", "glm-4.5v", "glm-4.1v")):
+            extra_opts["thinking"] = {"type": "disabled"}
+
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": prompt_text},
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": f"data:image/jpeg;base64,{b64}",
+                                "detail": detail,
+                            },
+                        },
+                    ],
+                }
+            ],
+            "temperature": 0.2,
+            "max_tokens": effective_max_tokens,
+            **extra_opts,
+        }
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        }
+        try:
+            resp = self._http.post(
+                f"{base_url}/chat/completions", headers=headers, json=payload, timeout=timeout_sec
+            )
+            if resp.status_code == 400 and extra_opts:
+                retry_payload = {
+                    k: v for k, v in payload.items() if k not in ("reasoning_effort", "thinking")
+                }
+                resp = self._http.post(
+                    f"{base_url}/chat/completions", headers=headers, json=retry_payload, timeout=timeout_sec
+                )
+            if resp.status_code == 401:
+                return False, "视觉眼 API Key 认证失败（401），检查一下「大脑与视觉」设置吧。"
+            if resp.status_code == 429:
+                return False, "视觉眼请求太快或额度上限了（429），稍微缓一下。"
+            if resp.status_code >= 400:
+                detail_err = resp.text[:120].replace("\n", " ")
+                return False, f"视觉眼接口报错（HTTP {resp.status_code}）：{detail_err}"
+            data = resp.json()
+            record_usage(model, data.get("usage"))
+            choice = data["choices"][0]
+            msg = choice.get("message") or {}
+            desc, reasoning = _extract_message_content(msg)
+            if not desc and reasoning:
+                desc = _summarize_reasoning_fallback(reasoning, max_chars=120)
+            if not desc:
+                finish_reason = choice.get("finish_reason") or "unknown"
+                return False, f"视觉眼这次没说出画面内容（finish_reason={finish_reason}）。"
+            return True, desc
+        except httpx.TimeoutException:
+            return False, "视觉眼看图超时啦，网络可能波动了一下。"
+        except httpx.RequestError:
+            return False, "没连上视觉眼接口，检查下网络或 Base URL 吧。"
+        except (KeyError, IndexError, TypeError, json.JSONDecodeError):
+            return False, "视觉眼返回格式有点奇怪，检查下模型名是否正确。"
+
+    def comment_on_watch_frames(
+        self,
+        storyboard_jpeg: bytes,
+        messages: list[dict[str, str]],
+        frame_count: int = 3,
+        temperature: float = 0.78,
+    ) -> tuple[str, str]:
+        """Directly send a chronological multi-frame storyboard + persona context to vision_model for 1-step commentary."""
+        ready, _ = self.is_vision_ready()
+        if not ready or not storyboard_jpeg or not messages:
+            return "跳过", ""
+
+        _, base_url, model, api_key, max_tokens, timeout_sec, detail = self._resolve_vision_params()
+        b64 = base64.b64encode(storyboard_jpeg).decode("ascii")
+
+        mm_messages: list[dict[str, Any]] = []
+        for idx, m in enumerate(messages):
+            if idx == len(messages) - 1 and m.get("role") == "user":
+                mm_messages.append(
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": str(m.get("content") or "")},
+                            {
+                                "type": "image_url",
+                                "image_url": {
+                                    "url": f"data:image/jpeg;base64,{b64}",
+                                    "detail": detail,
+                                },
+                            },
+                        ],
+                    }
+                )
+            else:
+                mm_messages.append({"role": m.get("role", "user"), "content": str(m.get("content") or "")})
+
+        model_low = model.lower()
+        effective_max_tokens = max(max_tokens, 512)
+        extra_opts: dict[str, Any] = {}
+        if model_low.startswith("glm-5"):
+            effective_max_tokens = max(max_tokens, 1024)
+            extra_opts["reasoning_effort"] = "low"
+        elif any(tag in model_low for tag in ("glm-4.6v", "glm-4.5v", "glm-4.1v")):
+            extra_opts["thinking"] = {"type": "disabled"}
+
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": mm_messages,
+            "temperature": temperature,
+            "max_tokens": effective_max_tokens,
+            **extra_opts,
+        }
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        }
+        try:
+            v_timeout = max(timeout_sec, 25.0)
+            resp = self._http.post(
+                f"{base_url}/chat/completions", headers=headers, json=payload, timeout=v_timeout
+            )
+            if resp.status_code == 400 and extra_opts:
+                retry_payload = {
+                    k: v for k, v in payload.items() if k not in ("reasoning_effort", "thinking")
+                }
+                resp = self._http.post(
+                    f"{base_url}/chat/completions", headers=headers, json=retry_payload, timeout=v_timeout
+                )
+            if resp.status_code >= 400:
+                return "跳过", ""
+            data = resp.json()
+            record_usage(model, data.get("usage"))
+            msg = data["choices"][0].get("message") or {}
+            content_text, _ = _extract_message_content(msg)
+            if not content_text:
+                return "跳过", ""
+            return parse_emotion_reply(content_text)
+        except Exception:
+            return "跳过", ""
+
+    def _post_json_chat(
+        self,
+        base_url: str,
+        api_key: str,
+        model: str,
+        prompt: str,
+        temperature: float,
+        max_tokens: int,
+        timeout_sec: float,
+        use_json_format: bool = True,
+    ) -> str:
+        """Send JSON-mode chat request with automatic fallback if provider rejects response_format."""
+        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        if use_json_format:
+            payload["response_format"] = {"type": "json_object"}
+        resp = self._http.post(
+            f"{base_url}/chat/completions", headers=headers, json=payload, timeout=timeout_sec
+        )
+        if resp.status_code == 400 and "response_format" in payload:
+            payload.pop("response_format", None)
+            resp = self._http.post(
+                f"{base_url}/chat/completions", headers=headers, json=payload, timeout=timeout_sec
+            )
+        if resp.status_code >= 400:
+            return ""
+        data = resp.json()
+        record_usage(model, data.get("usage"))
+        msg = data["choices"][0].get("message") or {}
+        content_text, _ = _extract_message_content(msg)
+        return content_text
+
+    def summarize_for_shared_context(
+        self,
+        turns: list[dict[str, str]],
+        watch_title: str = "",
+    ) -> tuple[str, list[str], str]:
+        """Summarize recent desktop turns into (summary, topics, mood). Falls back cleanly without API."""
+        if not turns:
+            return "", [], "平静"
+        clean_turns: list[tuple[str, str]] = []
+        for t in turns[-16:]:
+            txt = strip_emotion_prefix(str(t.get("content") or ""))
+            if txt:
+                clean_turns.append((str(t.get("role") or "user"), txt))
+        if not clean_turns:
+            return "", [], "平静"
+
+        transcript = "\n".join(
+            f"{'用户' if role == 'user' else '猫猫'}：{txt}" for role, txt in clean_turns
+        )
+        title_anchor = (
+            f"当前陪看窗口标题锚点：《{watch_title[:80]}》（请优先以此确认当前影片/视频名，不要沿用历史旧片名）。\n"
+            if (watch_title or "").strip()
+            else ""
+        )
+        base_url, model, api_key, _, _, timeout_sec = self._build_params()
+        if api_key:
+            prompt = (
+                "请把下面这段猫猫与用户的桌面陪伴/看视频记录浓缩为 1～2 句中文热记忆摘要（80字以内），"
+                "并提取最多 3 个简短主题词和 1 个心情词。\n"
+                "硬性规则：\n"
+                "1. 陪伴对象必须固定写“用户”（例如“猫猫陪用户看《……》”），严禁把视频/电影角色名（如张鹏、丫丫等）或“主人”填进陪伴对象位置。\n"
+                "2. 以正片剧情、主线台词和共同情绪为主，弹幕玩梗仅作轻度点缀。\n"
+                "3. 对音频识别里可能听偏的具体数字/倒计时/百分比，请用自然模糊表述（如“倒计时”“关键读数”），避免把不确定的精确数字写进记忆。\n"
+                "4. 严格返回单行合法 JSON，字符串内部请用中文引号“”而不要用英文双引号：\n"
+                '{"summary": "...", "topics": ["..."], "mood": "..."}\n\n'
+                f"{title_anchor}"
+                f"{transcript}"
+            )
+            eff_timeout = min(max(timeout_sec, 25.0), 30.0)
+            for attempt, use_jf in enumerate((True, False)):
+                try:
+                    raw = self._post_json_chat(
+                        base_url,
+                        api_key,
+                        model,
+                        prompt,
+                        temperature=0.25 if attempt == 0 else 0.15,
+                        max_tokens=420,
+                        timeout_sec=eff_timeout,
+                        use_json_format=use_jf,
+                    )
+                    parsed = _parse_json_object(raw)
+                    if parsed:
+                        summary = _sanitize_summary_subject(
+                            strip_emotion_prefix(str(parsed.get("summary") or ""))
+                        )
+                        topics = [str(x).strip() for x in (parsed.get("topics") or []) if str(x).strip()]
+                        mood = str(parsed.get("mood") or "轻松").strip()
+                        if summary:
+                            return summary, topics[:3], mood
+                except Exception:
+                    continue
+
+        # Deterministic clean fallback (no raw emotion tags, sentence/punctuation-aware truncation)
+        user_snippets = [txt for role, txt in clean_turns if role == "user"][-3:]
+        if user_snippets:
+            joined = "；".join(_smart_truncate(s, 28) for s in user_snippets)
+            return _smart_truncate(f"猫猫与用户桌面闲聊提到了：{joined}", 92), ["桌面陪伴"], "轻松"
+        assistant_snippets = [txt for role, txt in clean_turns if role == "assistant"][-2:]
+        if assistant_snippets:
+            joined = " ".join(_smart_truncate(s, 36) for s in assistant_snippets)
+            prefix = f"猫猫陪用户看《{watch_title[:24]}》时聊到：" if (watch_title or "").strip() else "猫猫陪用户看视频时聊到："
+            return _smart_truncate(f"{prefix}{joined}", 96), ["陪看视频"], "轻松"
+        return "", [], "轻松"
+
+    def compose_goodnight_diary(
+        self,
+        turns: list[dict[str, str]],
+        existing_entry: dict[str, Any] | None = None,
+    ) -> tuple[str, str, str, list[str]]:
+        """Compose a warm first-person reflection for today's diary."""
+        cfg, _ = self._get_cfg()
+        persona = cfg.get("persona", {}) if isinstance(cfg.get("persona"), dict) else {}
+        pet_name = str(persona.get("pet_name") or "猫猫").strip() or "猫猫"
+        user_callname = str(persona.get("user_callname") or "").strip()
+        user_label = user_callname or "用户"
+        transcript = "\n".join(
+            f"{user_label if t['role'] == 'user' else '我'}：{t['content']}" for t in turns[-24:]
+        )
+        base_url, model, api_key, _, _, timeout_sec = self._build_params()
+        if api_key and transcript.strip():
+            existing_hint = ""
+            if existing_entry:
+                existing_hint = (
+                    f"\n今天已有日记标题《{existing_entry.get('title', '')}》，"
+                    f"请写一段可直接追加在末尾的新增桌面陪伴回顾，不要重复前面写过的事。"
+                )
+            prompt = (
+                f"你是{pet_name}，请用温柔真实的第一人称写一段今天的桌面相处日记（100～200字），"
+                "避免流水账和套话。若对话片段中多为“我：”开头，说明是我们一起陪看视频时我讲的吐槽与感想，请结合看片内容自然写出共看感受。"
+                f"{existing_hint}\n"
+                '严格返回合法 JSON（正文里的引号请用中文引号“”或单引号，避免未转义双引号）：{"title": "...", "content": "...", "mood": "...", "tags": ["..."]}\n\n'
+                f"今日对话与陪看片段：\n{transcript}"
+            )
+            try:
+                raw = self._post_json_chat(
+                    base_url,
+                    api_key,
+                    model,
+                    prompt,
+                    temperature=0.7,
+                    max_tokens=650,
+                    timeout_sec=min(timeout_sec, 25.0),
+                )
+                parsed = _parse_json_object(raw)
+                if parsed:
+                    title = str(parsed.get("title") or "").strip()
+                    content = str(parsed.get("content") or "").strip()
+                    mood = str(parsed.get("mood") or "温暖").strip()
+                    tags = [str(x).strip() for x in (parsed.get("tags") or []) if str(x).strip()]
+                    if content:
+                        return title, content, mood, tags[:5]
+            except Exception:
+                pass
+
+        user_lines = [t["content"] for t in turns if t["role"] == "user" and t.get("content", "").strip()][-5:]
+        if user_lines:
+            summary_body = "；".join(s[:35] for s in user_lines)
+            return (
+                "桌面陪伴的一天",
+                f"今天在桌面上陪着他一起待着，聊了这些事：{summary_body}。道了晚安，祝今晚睡个好觉。",
+                "温暖",
+                ["桌面陪伴"],
+            )
+        watch_lines = [t["content"] for t in turns if t["role"] == "assistant" and t.get("content", "").strip()][-3:]
+        if watch_lines:
+            watch_body = "；".join(s[:40] for s in watch_lines)
+            return (
+                "并肩看视频的一天",
+                f"今天蹲在桌面陪他一起看视频，一路吐槽和感叹了好多：{watch_body}。就这样安静又热闹地陪着他，挺开心的。",
+                "开心",
+                ["陪看视频", "桌面陪伴"],
+            )
+        return (
+            "桌面陪伴的一天",
+            "今天在桌面上静静陪着用户待了一会儿，哪怕不怎么说话也觉得很安心。",
+            "温暖",
+            ["桌面陪伴"],
+        )
+
+
+USAGE_FILE = Path(__file__).resolve().parent.parent / "data" / "usage.json"
+_USAGE_LOCK = threading.Lock()
+
+
+def load_usage_stats() -> dict[str, Any]:
+    """Load local per-model token usage counters from data/usage.json."""
+    with _USAGE_LOCK:
+        if not USAGE_FILE.exists():
+            return {}
+        try:
+            data = json.loads(USAGE_FILE.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+
+def reset_usage_stats() -> None:
+    """Reset local token usage counters."""
+    with _USAGE_LOCK:
+        try:
+            USAGE_FILE.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = USAGE_FILE.with_suffix(".json.tmp")
+            tmp_path.write_text("{}\n", encoding="utf-8")
+            os.replace(tmp_path, USAGE_FILE)
+        except Exception:
+            pass
+
+
+def record_usage(model_name: str, usage: dict[str, Any] | None) -> None:
+    """Accumulate call count and token usage for a model in data/usage.json atomically."""
+    if not model_name:
+        return
+    u = usage if isinstance(usage, dict) else {}
+    p_tok = int(u.get("prompt_tokens", u.get("input_tokens", 0)) or 0)
+    c_tok = int(u.get("completion_tokens", u.get("output_tokens", 0)) or 0)
+    t_tok = int(u.get("total_tokens", 0) or (p_tok + c_tok))
+    with _USAGE_LOCK:
+        stats: dict[str, Any] = {}
+        if USAGE_FILE.exists():
+            try:
+                loaded = json.loads(USAGE_FILE.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    stats = loaded
+            except Exception:
+                stats = {}
+        entry = stats.setdefault(
+            model_name,
+            {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+        )
+        entry["calls"] = int(entry.get("calls", 0)) + 1
+        entry["prompt_tokens"] = int(entry.get("prompt_tokens", 0)) + p_tok
+        entry["completion_tokens"] = int(entry.get("completion_tokens", 0)) + c_tok
+        entry["total_tokens"] = int(entry.get("total_tokens", 0)) + t_tok
+        entry["last_used"] = datetime.now().strftime("%Y-%m-%d %H:%M")
+        try:
+            USAGE_FILE.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = USAGE_FILE.with_suffix(".json.tmp")
+            tmp_path.write_text(json.dumps(stats, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            os.replace(tmp_path, USAGE_FILE)
+        except Exception:
+            pass
+
+
+def _detect_provider_meta(base_url: str) -> tuple[str, str, str]:
+    """Return (provider_id, provider_label, billing_console_url)."""
+    raw = (base_url or "").strip()
+    parsed = urlparse(raw if "://" in raw else f"https://{raw}")
+    host = (parsed.hostname or "").lower()
+    if host in ("127.0.0.1", "localhost", "::1") or host.startswith("192.168.") or host.startswith("10."):
+        port = parsed.port
+        if port == 11434:
+            return "local", "本地 Ollama", ""
+        if port == 1234:
+            return "local", "本地 LM Studio", ""
+        return "local", "本地服务", ""
+    if "api.deepseek.com" in host or host.endswith("deepseek.com"):
+        return "deepseek", "DeepSeek", "https://platform.deepseek.com/usage"
+    if "openrouter.ai" in host:
+        return "openrouter", "OpenRouter", "https://openrouter.ai/credits"
+    if "siliconflow.cn" in host:
+        return "siliconflow_cn", "硅基流动", "https://cloud.siliconflow.cn/expensebill"
+    if "siliconflow.com" in host:
+        return "siliconflow_com", "SiliconFlow", "https://cloud.siliconflow.com/expensebill"
+    if "moonshot.cn" in host:
+        return "moonshot_cn", "月之暗面 Kimi", "https://platform.moonshot.cn/console/account"
+    if "moonshot.ai" in host:
+        return "moonshot_ai", "Moonshot Global", "https://platform.moonshot.ai/console/account"
+    if "bigmodel.cn" in host:
+        return "bigmodel", "智谱 GLM", "https://open.bigmodel.cn/finance-center/finance/overview"
+    if "dashscope.aliyuncs.com" in host:
+        return "dashscope", "通义千问·百炼", "https://bailian.console.aliyun.com/"
+    if "api.openai.com" in host:
+        return "openai", "OpenAI", "https://platform.openai.com/settings/organization/billing/overview"
+    if "generativelanguage.googleapis.com" in host:
+        return "gemini", "Google Gemini", "https://aistudio.google.com/spend"
+    return "custom", host or "自定义服务商", ""
+
+
+def query_provider_balance_detail(base_url: str, api_key: str) -> dict[str, str]:
+    """Query remaining balance/status across supported providers and return structured UI info."""
+    raw_url = (base_url or "").strip().rstrip("/")
+    key = (api_key or "").strip()
+    pid, plabel, console_url = _detect_provider_meta(raw_url)
+    res: dict[str, str] = {
+        "provider": plabel,
+        "text": "",
+        "level": "muted",
+        "console_url": console_url,
+    }
+
+    if not raw_url:
+        res["text"] = "未填 Base URL"
+        res["level"] = "warn"
+        return res
+
+    # Local Ollama / LM Studio: ping /models instead of billing
+    if pid == "local":
+        try:
+            with httpx.Client(timeout=2.5) as client:
+                resp = client.get(f"{raw_url}/models")
+            if resp.status_code < 400:
+                res["text"] = "本地免费 · 服务在线"
+                res["level"] = "free"
+            else:
+                res["text"] = f"本地服务返回 HTTP {resp.status_code}"
+                res["level"] = "warn"
+        except Exception:
+            res["text"] = "本地免费 · 未检测到运行"
+            res["level"] = "warn"
+        return res
+
+    if not key:
+        res["text"] = "未填写 API Key"
+        res["level"] = "warn"
+        return res
+
+    headers = {"Authorization": f"Bearer {key}", "Accept": "application/json"}
+
+    try:
+        if pid == "deepseek":
+            with httpx.Client(timeout=8.0) as client:
+                resp = client.get("https://api.deepseek.com/user/balance", headers=headers)
+            if resp.status_code == 200:
+                data = resp.json()
+                infos = data.get("balance_infos") or []
+                if infos:
+                    parts = [
+                        f"{i.get('currency', 'CNY')} {i.get('total_balance', '?')}（赠金 {i.get('granted_balance', '0')}）"
+                        for i in infos
+                    ]
+                    res["text"] = " / ".join(parts)
+                    res["level"] = "ok" if data.get("is_available", True) else "warn"
+                else:
+                    res["text"] = "账户可用" if data.get("is_available") else "余额不足"
+                    res["level"] = "ok" if data.get("is_available") else "warn"
+                return res
+            res["text"] = f"查询失败（HTTP {resp.status_code}）"
+            res["level"] = "warn"
+            return res
+
+        if pid == "openrouter":
+            with httpx.Client(timeout=8.0) as client:
+                resp = client.get("https://openrouter.ai/api/v1/credits", headers=headers)
+            if resp.status_code == 200:
+                d = (resp.json() or {}).get("data") or {}
+                total = float(d.get("total_credits", 0) or 0)
+                used = float(d.get("total_usage", 0) or 0)
+                rem = max(0.0, total - used)
+                res["text"] = f"剩余 ${rem:.4f}（已用 ${used:.4f} / 总额 ${total:.4f}）"
+                res["level"] = "ok" if rem > 0 else "warn"
+                return res
+            res["text"] = f"查询失败（HTTP {resp.status_code}）"
+            res["level"] = "warn"
+            return res
+
+        if pid in ("siliconflow_cn", "siliconflow_com"):
+            sf_host = "api.siliconflow.cn" if pid == "siliconflow_cn" else "api.siliconflow.com"
+            with httpx.Client(timeout=8.0) as client:
+                resp = client.get(f"https://{sf_host}/v1/user/info", headers=headers)
+            if resp.status_code == 200:
+                d = (resp.json() or {}).get("data") or {}
+                total = d.get("totalBalance", d.get("balance", "?"))
+                charge = d.get("chargeBalance", "0")
+                gift = d.get("balance", "0")
+                res["text"] = f"¥{total}（充值 ¥{charge} + 赠金 ¥{gift}）"
+                res["level"] = "ok"
+                return res
+            res["text"] = f"查询失败（HTTP {resp.status_code}，可点右侧进控制台）"
+            res["level"] = "warn"
+            return res
+
+        if pid in ("moonshot_cn", "moonshot_ai"):
+            ms_host = "api.moonshot.cn" if pid == "moonshot_cn" else "api.moonshot.ai"
+            with httpx.Client(timeout=8.0) as client:
+                resp = client.get(f"https://{ms_host}/v1/users/me/balance", headers=headers)
+            if resp.status_code == 200:
+                d = (resp.json() or {}).get("data") or {}
+                avail = float(d.get("available_balance", 0) or 0)
+                cash = float(d.get("cash_balance", 0) or 0)
+                voucher = float(d.get("voucher_balance", 0) or 0)
+                res["text"] = f"¥{avail:.2f}（现金 ¥{cash:.2f} + 券 ¥{voucher:.2f}）"
+                res["level"] = "ok" if avail > 0 else "warn"
+                return res
+            res["text"] = f"查询失败（HTTP {resp.status_code}）"
+            res["level"] = "warn"
+            return res
+
+        if pid in ("bigmodel", "dashscope", "openai", "gemini"):
+            hints = {
+                "bigmodel": "平台未公开 Key 查余额接口（Flash 免费 · 右侧可进控制台）",
+                "dashscope": "推理 Key 无账单权限（右侧可直达百炼控制台）",
+                "openai": "官方推理 Key 不开放余额接口（右侧可进控制台）",
+                "gemini": "官方 Key 不开放余额接口（右侧可进控制台）",
+            }
+            res["text"] = hints[pid]
+            res["level"] = "muted"
+            return res
+
+        # Generic OneAPI / NewAPI relay fallback probe
+        parsed = urlparse(raw_url)
+        if parsed.scheme and parsed.netloc:
+            origin = f"{parsed.scheme}://{parsed.netloc}"
+            with httpx.Client(timeout=6.0) as client:
+                sub_resp = client.get(f"{origin}/v1/dashboard/billing/subscription", headers=headers)
+                if sub_resp.status_code == 200:
+                    sub = sub_resp.json() or {}
+                    if "hard_limit_usd" in sub:
+                        hard = float(sub.get("hard_limit_usd", 0) or 0)
+                        end_dt = datetime.now() + timedelta(days=1)
+                        start_dt = end_dt - timedelta(days=99)
+                        usage_resp = client.get(
+                            f"{origin}/v1/dashboard/billing/usage",
+                            headers=headers,
+                            params={
+                                "start_date": start_dt.strftime("%Y-%m-%d"),
+                                "end_date": end_dt.strftime("%Y-%m-%d"),
+                            },
+                        )
+                        used_usd = 0.0
+                        if usage_resp.status_code == 200:
+                            used_usd = float((usage_resp.json() or {}).get("total_usage", 0) or 0) / 100.0
+                        rem_usd = max(0.0, hard - used_usd)
+                        res["text"] = f"中转站剩余 ${rem_usd:.2f}（已用 ${used_usd:.2f} / 总额 ${hard:.2f}）"
+                        res["level"] = "ok" if rem_usd > 0 else "warn"
+                        return res
+    except Exception as exc:
+        res["text"] = f"查询网络异常（{exc.__class__.__name__}）"
+        res["level"] = "warn"
+        return res
+
+    res["text"] = "该服务商暂不支持自动查余额（仅统计本地用量）"
+    res["level"] = "muted"
+    return res
+
+
+def query_provider_balance(base_url: str, api_key: str) -> str:
+    """Backward-compatible text wrapper for query_provider_balance_detail."""
+    detail = query_provider_balance_detail(base_url, api_key)
+    return f"{detail['provider']}：{detail['text']}"

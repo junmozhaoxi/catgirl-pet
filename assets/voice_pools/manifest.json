@@ -1,0 +1,626 @@
+{
+  "version": 1,
+  "generated_at": "2026-12-20T13:11:21",
+  "model": "IndexTeam/IndexTTS-2",
+  "engine": "indextts2 (emo_strength=0.9, soft_eq=True, tone=T1)",
+  "phrase_count": 23,
+  "daily_count": 77,
+  "items": [
+    {
+      "scene_id": "video_invite",
+      "phase": "any",
+      "emotion": "开心",
+      "text": "诶，你在看视频呀？要不要咱俩一起看呀？",
+      "file": "video_invite/01_any_诶你在看视频呀要不要咱俩一起看呀.wav",
+      "duration_sec": 3.54
+    },
+    {
+      "scene_id": "video_invite",
+      "phase": "any",
+      "emotion": "开心",
+      "text": "发现正在放片！要叫我搬小板凳过来一起吐槽吗？",
+      "file": "video_invite/02_any_发现正在放片要叫我搬小板凳过来一起吐.wav",
+      "duration_sec": 4.17
+    },
+    {
+      "scene_id": "video_invite",
+      "phase": "any",
+      "emotion": "思考",
+      "text": "这视频看着挺有意思的，要我蹲旁边陪你一起看吗？",
+      "file": "video_invite/03_any_这视频看着挺有意思的要我蹲旁边陪你一.wav",
+      "duration_sec": 4.84
+    },
+    {
+      "scene_id": "video_invite",
+      "phase": "any",
+      "emotion": "开心",
+      "text": "哟，开播啦？想让我一起看的话点一下陪看我就就位。",
+      "file": "video_invite/04_any_哟开播啦想让我一起看的话点一下陪看我.wav",
+      "duration_sec": 4.54
+    },
+    {
+      "scene_id": "video_invite",
+      "phase": "any",
+      "emotion": "吐槽",
+      "text": "偷偷一个人看视频呢，不打算拉上我一起凑个热闹呀？",
+      "file": "video_invite/05_any_偷偷一个人看视频呢不打算拉上我一起凑.wav",
+      "duration_sec": 4.11
+    },
+    {
+      "scene_id": "web_video",
+      "phase": "arrive",
+      "emotion": "开心",
+      "text": "又在视频站淘下饭菜啦？刷到有意思的喊我一起看呀。",
+      "file": "web_video/01_arrive_又在视频站淘下饭菜啦刷到有意思的喊我.wav",
+      "duration_sec": 4.05
+    },
+    {
+      "scene_id": "web_video",
+      "phase": "arrive",
+      "emotion": "吐槽",
+      "text": "经典环节，找下饭视频找得比吃饭时间还长。",
+      "file": "web_video/02_arrive_经典环节找下饭视频找得比吃饭时间还长.wav",
+      "duration_sec": 4.11
+    },
+    {
+      "scene_id": "web_video",
+      "phase": "arrive",
+      "emotion": "思考",
+      "text": "首页推荐今天给力不，有没有刷到什么狠活？",
+      "file": "web_video/03_arrive_首页推荐今天给力不有没有刷到什么狠活.wav",
+      "duration_sec": 4.31
+    },
+    {
+      "scene_id": "web_video",
+      "phase": "arrive",
+      "emotion": "开心",
+      "text": "逛视频站啦，看看今天大数据又给你推了什么乐子。",
+      "file": "web_video/04_arrive_逛视频站啦看看今天大数据又给你推了什.wav",
+      "duration_sec": 4.03
+    },
+    {
+      "scene_id": "web_video",
+      "phase": "stay",
+      "emotion": "吐槽",
+      "text": "刷了这么久还没挑好正片呢，这是掉进推荐流里出不来啦？",
+      "file": "web_video/05_stay_刷了这么久还没挑好正片呢这是掉进推荐.wav",
+      "duration_sec": 4.9
+    },
+    {
+      "scene_id": "web_video",
+      "phase": "stay",
+      "emotion": "思考",
+      "text": "还在刷动态呀，要是挑花眼了随便点一个开盲盒得了。",
+      "file": "web_video/06_stay_还在刷动态呀要是挑花眼了随便点一个开.wav",
+      "duration_sec": 5.4
+    },
+    {
+      "scene_id": "web_video",
+      "phase": "stay",
+      "emotion": "吐槽",
+      "text": "友情提示，再往下滑半小时可能还是在挑下一集看啥。",
+      "file": "web_video/07_stay_友情提示再往下滑半小时可能还是在挑下.wav",
+      "duration_sec": 4.62
+    },
+    {
+      "scene_id": "web_video",
+      "phase": "stay",
+      "emotion": "开心",
+      "text": "刷到好玩的一定记得开陪看叫我，我随时能切吃瓜状态。",
+      "file": "web_video/08_stay_刷到好玩的一定记得开陪看叫我我随时能.wav",
+      "duration_sec": 5.15
+    },
+    {
+      "scene_id": "web_other",
+      "phase": "arrive",
+      "emotion": "思考",
+      "text": "在网上冲浪呢，今天这是又在查什么好东西？",
+      "file": "web_other/01_arrive_在网上冲浪呢今天这是又在查什么好东西.wav",
+      "duration_sec": 4.02
+    },
+    {
+      "scene_id": "web_other",
+      "phase": "arrive",
+      "emotion": "开心",
+      "text": "切浏览器啦，我就在角落安安静静陪你逛。",
+      "file": "web_other/02_arrive_切浏览器啦我就在角落安安静静陪你逛.wav",
+      "duration_sec": 4.19
+    },
+    {
+      "scene_id": "web_other",
+      "phase": "arrive",
+      "emotion": "吐槽",
+      "text": "浏览器标签页是不是又快开成一排小图标啦？",
+      "file": "web_other/03_arrive_浏览器标签页是不是又快开成一排小图标.wav",
+      "duration_sec": 3.7
+    },
+    {
+      "scene_id": "web_other",
+      "phase": "arrive",
+      "emotion": "开心",
+      "text": "网上逛着呢，遇到拿不准的随时按侧键喊我一起看。",
+      "file": "web_other/04_arrive_网上逛着呢遇到拿不准的随时按侧键喊我.wav",
+      "duration_sec": 4.65
+    },
+    {
+      "scene_id": "web_other",
+      "phase": "stay",
+      "emotion": "吐槽",
+      "text": "这一页看得好认真呀，都盯了好一会儿啦，眨眨眼歇两秒。",
+      "file": "web_other/05_stay_这一页看得好认真呀都盯了好一会儿啦眨.wav",
+      "duration_sec": 5.2
+    },
+    {
+      "scene_id": "web_other",
+      "phase": "stay",
+      "emotion": "思考",
+      "text": "网上冲浪一晃神时间过得可快，顺手喝口水不？",
+      "file": "web_other/06_stay_网上冲浪一晃神时间过得可快顺手喝口水.wav",
+      "duration_sec": 5.12
+    },
+    {
+      "scene_id": "web_other",
+      "phase": "stay",
+      "emotion": "开心",
+      "text": "逛这么久了，找到想找的没？需要帮忙直接叫我就行。",
+      "file": "web_other/07_stay_逛这么久了找到想找的没需要帮忙直接叫.wav",
+      "duration_sec": 4.49
+    },
+    {
+      "scene_id": "web_other",
+      "phase": "stay",
+      "emotion": "困",
+      "text": "我在旁边蹲得都有点晃神啦，你还在慢慢翻网页呢。",
+      "file": "web_other/08_stay_我在旁边蹲得都有点晃神啦你还在慢慢翻.wav",
+      "duration_sec": 5.52
+    },
+    {
+      "scene_id": "game_launcher",
+      "phase": "arrive",
+      "emotion": "开心",
+      "text": "哟，开启动器啦！今天打算临幸哪款游戏呀？",
+      "file": "game_launcher/01_arrive_哟开启动器啦今天打算临幸哪款游戏呀.wav",
+      "duration_sec": 3.68
+    },
+    {
+      "scene_id": "game_launcher",
+      "phase": "arrive",
+      "emotion": "惊讶",
+      "text": "准备上号了吗？打网游的话我待会儿自动隐身给你腾性能哦。",
+      "file": "game_launcher/02_arrive_准备上号了吗打网游的话我待会儿自动隐.wav",
+      "duration_sec": 4.27
+    },
+    {
+      "scene_id": "game_launcher",
+      "phase": "arrive",
+      "emotion": "吐槽",
+      "text": "经典操作，先打开游戏库欣赏十分钟，然后再纠结玩什么。",
+      "file": "game_launcher/03_arrive_经典操作先打开游戏库欣赏十分钟然后再.wav",
+      "duration_sec": 5.06
+    },
+    {
+      "scene_id": "game_launcher",
+      "phase": "arrive",
+      "emotion": "开心",
+      "text": "又有游戏打啦？要是等更新的话，正好趁这会儿歇两分钟。",
+      "file": "game_launcher/04_arrive_又有游戏打啦要是等更新的话正好趁这会.wav",
+      "duration_sec": 4.39
+    },
+    {
+      "scene_id": "game_launcher",
+      "phase": "stay",
+      "emotion": "吐槽",
+      "text": "在启动器里逛这么久啦，你是来玩游戏的还是来逛商店的呀？",
+      "file": "game_launcher/05_stay_在启动器里逛这么久啦你是来玩游戏的还.wav",
+      "duration_sec": 4.74
+    },
+    {
+      "scene_id": "game_launcher",
+      "phase": "stay",
+      "emotion": "思考",
+      "text": "还在下更新包吗？还是对着一排游戏犯选择困难症啦？",
+      "file": "game_launcher/06_stay_还在下更新包吗还是对着一排游戏犯选择.wav",
+      "duration_sec": 5.12
+    },
+    {
+      "scene_id": "game_launcher",
+      "phase": "stay",
+      "emotion": "开心",
+      "text": "选好就冲吧！打完出来记得跟我汇报战果呀。",
+      "file": "game_launcher/07_stay_选好就冲吧打完出来记得跟我汇报战果呀.wav",
+      "duration_sec": 4.13
+    },
+    {
+      "scene_id": "game_launcher",
+      "phase": "stay",
+      "emotion": "吐槽",
+      "text": "再逛下去我都要怀疑你准备喜加一然后继续吃灰了。",
+      "file": "game_launcher/08_stay_再逛下去我都要怀疑你准备喜加一然后继.wav",
+      "duration_sec": 4.25
+    },
+    {
+      "scene_id": "chat_app",
+      "phase": "arrive",
+      "emotion": "开心",
+      "text": "在回消息呀，我乖乖背过身去，绝不偷看屏幕。",
+      "file": "chat_app/01_arrive_在回消息呀我乖乖背过身去绝不偷看屏幕.wav",
+      "duration_sec": 4.28
+    },
+    {
+      "scene_id": "chat_app",
+      "phase": "arrive",
+      "emotion": "开心",
+      "text": "聊你的聊你的，我就在桌角自己玩一会儿，不打扰。",
+      "file": "chat_app/02_arrive_聊你的聊你的我就在桌角自己玩一会儿不.wav",
+      "duration_sec": 3.52
+    },
+    {
+      "scene_id": "chat_app",
+      "phase": "arrive",
+      "emotion": "吐槽",
+      "text": "叮咚叮咚的，是不是又有朋友喊你开黑或者吹水啦？",
+      "file": "chat_app/03_arrive_叮咚叮咚的是不是又有朋友喊你开黑或者.wav",
+      "duration_sec": 3.65
+    },
+    {
+      "scene_id": "chat_app",
+      "phase": "arrive",
+      "emotion": "思考",
+      "text": "回消息呢，那我先把耳朵捂上，聊完随时找我。",
+      "file": "chat_app/04_arrive_回消息呢那我先把耳朵捂上聊完随时找我.wav",
+      "duration_sec": 3.99
+    },
+    {
+      "scene_id": "chat_app",
+      "phase": "stay",
+      "emotion": "开心",
+      "text": "聊得挺热火朝天呀，我继续在旁边安静当个摆件。",
+      "file": "chat_app/05_stay_聊得挺热火朝天呀我继续在旁边安静当个.wav",
+      "duration_sec": 3.97
+    },
+    {
+      "scene_id": "chat_app",
+      "phase": "stay",
+      "emotion": "吐槽",
+      "text": "聊这么久，嘴角是不是已经在偷偷往上翘啦？",
+      "file": "chat_app/06_stay_聊这么久嘴角是不是已经在偷偷往上翘啦.wav",
+      "duration_sec": 4.69
+    },
+    {
+      "scene_id": "chat_app",
+      "phase": "stay",
+      "emotion": "困",
+      "text": "你慢慢聊，我在角落缩成一团眯一小会儿。",
+      "file": "chat_app/07_stay_你慢慢聊我在角落缩成一团眯一小会儿.wav",
+      "duration_sec": 5.06
+    },
+    {
+      "scene_id": "afk_idle",
+      "phase": "afk",
+      "emotion": "思考",
+      "text": "咦，人呢？是不是去倒水还是溜达去了呀……",
+      "file": "afk_idle/01_afk_咦人呢是不是去倒水还是溜达去了呀.wav",
+      "duration_sec": 4.53
+    },
+    {
+      "scene_id": "afk_idle",
+      "phase": "afk",
+      "emotion": "困",
+      "text": "屏幕半天没动静了，那我也先打个小盹等你回来。",
+      "file": "afk_idle/02_afk_屏幕半天没动静了那我也先打个小盹等你.wav",
+      "duration_sec": 4.88
+    },
+    {
+      "scene_id": "afk_idle",
+      "phase": "afk",
+      "emotion": "委屈",
+      "text": "已经安静好久啦，我一个人在桌面上发呆呢。",
+      "file": "afk_idle/03_afk_已经安静好久啦我一个人在桌面上发呆呢.wav",
+      "duration_sec": 4.05
+    },
+    {
+      "scene_id": "afk_idle",
+      "phase": "afk",
+      "emotion": "思考",
+      "text": "键盘鼠标都没动静，应该是离开一会儿了吧，我帮你看着桌面。",
+      "file": "afk_idle/04_afk_键盘鼠标都没动静应该是离开一会儿了吧.wav",
+      "duration_sec": 5.53
+    },
+    {
+      "scene_id": "afk_idle",
+      "phase": "return",
+      "emotion": "开心",
+      "text": "哟，回来啦！刚刚桌面上风平浪静，我帮你守得好好的。",
+      "file": "afk_idle/05_return_哟回来啦刚刚桌面上风平浪静我帮你守得.wav",
+      "duration_sec": 5.85
+    },
+    {
+      "scene_id": "afk_idle",
+      "phase": "return",
+      "emotion": "开心",
+      "text": "欢迎回到工位！缓过神来咱们接着干嘛呀？",
+      "file": "afk_idle/06_return_欢迎回到工位缓过神来咱们接着干嘛呀.wav",
+      "duration_sec": 3.39
+    },
+    {
+      "scene_id": "afk_idle",
+      "phase": "return",
+      "emotion": "吐槽",
+      "text": "终于回来啦，刚才我都差点以为你把我忘在桌面上了。",
+      "file": "afk_idle/07_return_终于回来啦刚才我都差点以为你把我忘在.wav",
+      "duration_sec": 3.97
+    },
+    {
+      "scene_id": "afk_idle",
+      "phase": "return",
+      "emotion": "开心",
+      "text": "回来得正好，我刚伸完懒腰呢。",
+      "file": "afk_idle/08_return_回来得正好我刚伸完懒腰呢.wav",
+      "duration_sec": 2.81
+    },
+    {
+      "scene_id": "late_night",
+      "phase": "any",
+      "emotion": "困",
+      "text": "都这个点了还在亮着屏幕呀，眼睛不酸吗？",
+      "file": "late_night/01_any_都这个点了还在亮着屏幕呀眼睛不酸吗.wav",
+      "duration_sec": 5.46
+    },
+    {
+      "scene_id": "late_night",
+      "phase": "any",
+      "emotion": "困",
+      "text": "哈欠……已经很晚咯，手头这阵忙完就早点洗洗睡吧。",
+      "file": "late_night/02_any_哈欠已经很晚咯手头这阵忙完就早点洗洗.wav",
+      "duration_sec": 6.71
+    },
+    {
+      "scene_id": "late_night",
+      "phase": "any",
+      "emotion": "吐槽",
+      "text": "让我猜猜，是不是又在心里默念“再看五分钟就睡”？",
+      "file": "late_night/03_any_让我猜猜是不是又在心里默念再看五分钟.wav",
+      "duration_sec": 3.99
+    },
+    {
+      "scene_id": "late_night",
+      "phase": "any",
+      "emotion": "困",
+      "text": "夜深啦，熬太晚明天起来会难受的，记得收尾休息哦。",
+      "file": "late_night/04_any_夜深啦熬太晚明天起来会难受的记得收尾.wav",
+      "duration_sec": 6.05
+    },
+    {
+      "scene_id": "late_night",
+      "phase": "any",
+      "emotion": "委屈",
+      "text": "我眼皮都有点打架了……你也别硬撑太晚嘛。",
+      "file": "late_night/05_any_我眼皮都有点打架了你也别硬撑太晚嘛.wav",
+      "duration_sec": 4.63
+    },
+    {
+      "scene_id": "late_night",
+      "phase": "any",
+      "emotion": "困",
+      "text": "熬夜冠军可不兴当啊，差不多就跟今天的屏幕说晚安吧。",
+      "file": "late_night/06_any_熬夜冠军可不兴当啊差不多就跟今天的屏.wav",
+      "duration_sec": 5.98
+    },
+    {
+      "scene_id": "sleep_dock",
+      "phase": "sleep",
+      "emotion": "困",
+      "text": "好嘞，我趴聊天框上面眯一会儿，有事再喊醒我。",
+      "file": "sleep_dock/01_sleep_好嘞我趴聊天框上面眯一会儿有事再喊醒.wav",
+      "duration_sec": 5.56
+    },
+    {
+      "scene_id": "sleep_dock",
+      "phase": "sleep",
+      "emotion": "困",
+      "text": "呼……找了个好位置趴下，先安静休眠咯。",
+      "file": "sleep_dock/02_sleep_呼找了个好位置趴下先安静休眠咯.wav",
+      "duration_sec": 5.8
+    },
+    {
+      "scene_id": "sleep_dock",
+      "phase": "wake",
+      "emotion": "开心",
+      "text": "唔，醒啦醒啦！有什么事需要我？",
+      "file": "sleep_dock/03_wake_唔醒啦醒啦有什么事需要我.wav",
+      "duration_sec": 3.21
+    },
+    {
+      "scene_id": "sleep_dock",
+      "phase": "wake",
+      "emotion": "惊讶",
+      "text": "呀，这就把我拎起来啦？我立马精神！",
+      "file": "sleep_dock/04_wake_呀这就把我拎起来啦我立马精神.wav",
+      "duration_sec": 3.15
+    },
+    {
+      "scene_id": "daily_ambient",
+      "phase": "any",
+      "emotion": "开心",
+      "text": "坐这么久啦，顺手伸个懒腰活动活动肩膀呗。",
+      "file": "daily_ambient/01_any_坐这么久啦顺手伸个懒腰活动活动肩膀呗.wav",
+      "duration_sec": 3.98
+    },
+    {
+      "scene_id": "daily_ambient",
+      "phase": "any",
+      "emotion": "思考",
+      "text": "突然想起来，你这半天喝水了没呀？",
+      "file": "daily_ambient/02_any_突然想起来你这半天喝水了没呀.wav",
+      "duration_sec": 3.65
+    },
+    {
+      "scene_id": "daily_ambient",
+      "phase": "any",
+      "emotion": "开心",
+      "text": "悄悄冒个泡，证明我还在桌面边认真蹲着呢。",
+      "file": "daily_ambient/03_any_悄悄冒个泡证明我还在桌面边认真蹲着呢.wav",
+      "duration_sec": 3.61
+    },
+    {
+      "scene_id": "daily_ambient",
+      "phase": "any",
+      "emotion": "吐槽",
+      "text": "刚才盯屏幕盯得一眨不眨的，眼睛记得远眺几秒哦。",
+      "file": "daily_ambient/04_any_刚才盯屏幕盯得一眨不眨的眼睛记得远眺.wav",
+      "duration_sec": 3.55
+    },
+    {
+      "scene_id": "daily_ambient",
+      "phase": "any",
+      "emotion": "困",
+      "text": "我在桌角晃了半天尾巴，感觉今天节奏挺舒服的嘛。",
+      "file": "daily_ambient/05_any_我在桌角晃了半天尾巴感觉今天节奏挺舒.wav",
+      "duration_sec": 4.23
+    },
+    {
+      "scene_id": "daily_ambient",
+      "phase": "any",
+      "emotion": "开心",
+      "text": "嘿嘿，反正也没啥大事，就是想突然喊你一声。",
+      "file": "daily_ambient/06_any_嘿嘿反正也没啥大事就是想突然喊你一声.wav",
+      "duration_sec": 4.1
+    },
+    {
+      "scene_id": "daily_ambient",
+      "phase": "any",
+      "emotion": "思考",
+      "text": "偶尔换个坐姿靠一靠，别不知不觉又驼着背啦。",
+      "file": "daily_ambient/07_any_偶尔换个坐姿靠一靠别不知不觉又驼着背.wav",
+      "duration_sec": 3.99
+    },
+    {
+      "scene_id": "daily_ambient",
+      "phase": "any",
+      "emotion": "吐槽",
+      "text": "我在这儿安安静静陪了这么久，待会儿是不是该夸我一句乖呀？",
+      "file": "daily_ambient/08_any_我在这儿安安静静陪了这么久待会儿是不.wav",
+      "duration_sec": 4.83
+    },
+    {
+      "scene_id": "daily_ambient",
+      "phase": "any",
+      "emotion": "开心",
+      "text": "要是突然想到什么好玩的事，随时按侧键跟我唠两句。",
+      "file": "daily_ambient/09_any_要是突然想到什么好玩的事随时按侧键跟.wav",
+      "duration_sec": 4.15
+    },
+    {
+      "scene_id": "daily_ambient",
+      "phase": "any",
+      "emotion": "思考",
+      "text": "唔……感觉时间过得好快，刚才还在发呆呢。",
+      "file": "daily_ambient/10_any_唔感觉时间过得好快刚才还在发呆呢.wav",
+      "duration_sec": 4.49
+    },
+    {
+      "scene_id": "daily_ambient",
+      "phase": "any",
+      "emotion": "开心",
+      "text": "今天状态看着不错呀，继续按你的节奏慢慢来就行。",
+      "file": "daily_ambient/11_any_今天状态看着不错呀继续按你的节奏慢慢.wav",
+      "duration_sec": 3.9
+    },
+    {
+      "scene_id": "daily_ambient",
+      "phase": "any",
+      "emotion": "开心",
+      "text": "蹲在你桌面角落看你忙来忙去，其实还挺有意思的。",
+      "file": "daily_ambient/12_any_蹲在你桌面角落看你忙来忙去其实还挺有.wav",
+      "duration_sec": 4.59
+    },
+    {
+      "scene_id": "office_doc",
+      "phase": "any",
+      "emotion": "开心",
+      "text": "进入认真干活模式啦？那我小声一点，给你默默加油。",
+      "file": "office_doc/01_any_进入认真干活模式啦那我小声一点给你默.wav",
+      "duration_sec": 4.77
+    },
+    {
+      "scene_id": "office_doc",
+      "phase": "any",
+      "emotion": "思考",
+      "text": "在整理文档呀，稳着点来，别忘了随手按一下保存哦。",
+      "file": "office_doc/02_any_在整理文档呀稳着点来别忘了随手按一下.wav",
+      "duration_sec": 4.46
+    },
+    {
+      "scene_id": "office_doc",
+      "phase": "any",
+      "emotion": "吐槽",
+      "text": "盯文档盯太久脖子会僵的，趁保存的功夫活动下肩膀吧。",
+      "file": "office_doc/03_any_盯文档盯太久脖子会僵的趁保存的功夫活.wav",
+      "duration_sec": 5.36
+    },
+    {
+      "scene_id": "office_doc",
+      "phase": "any",
+      "emotion": "开心",
+      "text": "写得挺顺吧？需要查什么或者理思路随时按侧键喊我。",
+      "file": "office_doc/04_any_写得挺顺吧需要查什么或者理思路随时按.wav",
+      "duration_sec": 5.18
+    },
+    {
+      "scene_id": "office_doc",
+      "phase": "any",
+      "emotion": "思考",
+      "text": "已经连续看文件好一会儿咯，喝口水歇一分钟效率更高。",
+      "file": "office_doc/05_any_已经连续看文件好一会儿咯喝口水歇一分.wav",
+      "duration_sec": 5.12
+    },
+    {
+      "scene_id": "office_doc",
+      "phase": "any",
+      "emotion": "吐槽",
+      "text": "每次开办公软件空气都严肃起来了，不过别紧绷，我在旁边陪着呢。",
+      "file": "office_doc/06_any_每次开办公软件空气都严肃起来了不过别.wav",
+      "duration_sec": 5.6
+    },
+    {
+      "scene_id": "music",
+      "phase": "any",
+      "emotion": "开心",
+      "text": "放歌啦？这旋律听着心情都跟着轻快起来了。",
+      "file": "music/01_any_放歌啦这旋律听着心情都跟着轻快起来了.wav",
+      "duration_sec": 3.36
+    },
+    {
+      "scene_id": "music",
+      "phase": "any",
+      "emotion": "开心",
+      "text": "边放歌边蹲桌面，这氛围一下就舒服多了。",
+      "file": "music/02_any_边放歌边蹲桌面这氛围一下就舒服多了.wav",
+      "duration_sec": 3.92
+    },
+    {
+      "scene_id": "music",
+      "phase": "any",
+      "emotion": "吐槽",
+      "text": "听着歌干活确实带劲，我耳朵都在跟着节奏偷偷晃呢。",
+      "file": "music/03_any_听着歌干活确实带劲我耳朵都在跟着节奏.wav",
+      "duration_sec": 4.34
+    },
+    {
+      "scene_id": "music",
+      "phase": "any",
+      "emotion": "开心",
+      "text": "歌单挑得不错嘛，安静放着当背景音好惬意。",
+      "file": "music/04_any_歌单挑得不错嘛安静放着当背景音好惬意.wav",
+      "duration_sec": 4.64
+    },
+    {
+      "scene_id": "music",
+      "phase": "any",
+      "emotion": "困",
+      "text": "听着这音乐我都想跟着晃脑袋打拍子了，真放松。",
+      "file": "music/05_any_听着这音乐我都想跟着晃脑袋打拍子了真.wav",
+      "duration_sec": 5.04
+    }
+  ]
+}

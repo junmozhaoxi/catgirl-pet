@@ -1,0 +1,24 @@
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.log
+*.tmp
+
+# Personal config, secrets, local memory & session logs
+data/secrets.json
+data/config.json
+data/memory/
+data/diary/
+data/usage.json
+data/pet_sessions.db
+data/pet_sessions.db-journal
+data/pet_sessions.db-wal
+data/pet_sessions.db-shm
+data/temp_audio/
+
+# Large local models, raw green-screen drafts & voice backups
+models/
+pet-skin/
+colab/*.prev.wav
+assets/phrase_cache_backup_*/
