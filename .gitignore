@@ -4,6 +4,7 @@ __pycache__/
 *.pyo
 *.log
 *.tmp
+*.lnk
 
 # Personal config, secrets, local memory & session logs
 data/secrets.json

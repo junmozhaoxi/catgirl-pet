@@ -21,14 +21,14 @@ if not exist ".venv\Scripts\python.exe" (
         pause
         exit /b 0
     )
-    echo [1/2] 正在创建独立虚拟环境 .venv ...
+    echo [1/3] 正在创建独立虚拟环境 .venv ...
     python -m venv .venv
     if errorlevel 1 (
         echo [错误] 创建虚拟环境失败，请检查 Python 安装。
         pause
         exit /b 1
     )
-    echo [2/2] 正在安装依赖（清华镜像源）...
+    echo [2/3] 正在安装依赖（清华镜像源）...
     ".venv\Scripts\pip.exe" install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
     if errorlevel 1 (
         echo [提示] 清华源安装遇到异常，尝试默认源重试...
@@ -39,7 +39,13 @@ if not exist ".venv\Scripts\python.exe" (
             exit /b 1
         )
     )
-    echo [完成] 环境初始化成功，正在启动桌宠...
+    echo [3/3] 正在生成带猫猫头像的「猫猫桌宠」启动快捷方式（桌面与项目目录）...
+    ".venv\Scripts\python.exe" tools\create_shortcut.py
+    echo [完成] 环境初始化成功！以后直接双击桌面「猫猫桌宠」图标即可无黑框启动。
+) else (
+    if not exist "猫猫桌宠.lnk" (
+        ".venv\Scripts\python.exe" tools\create_shortcut.py --no-desktop >nul 2>&1
+    )
 )
 
 if "%~1"=="--console" (

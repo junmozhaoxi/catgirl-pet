@@ -24,6 +24,7 @@ class PetTray(QObject):
     reload_pools_requested = Signal()
     goodnight_requested = Signal()
     open_diary_requested = Signal()
+    create_shortcut_requested = Signal()
     open_project_dir_requested = Signal()
     mode_selected = Signal(str)
     scale_selected = Signal(float)
@@ -78,6 +79,9 @@ class PetTray(QObject):
 
         act_open_diary = menu.addAction("📔 打开相处日记")
         act_open_diary.triggered.connect(self.open_diary_requested.emit)
+
+        act_shortcut = menu.addAction("✨ 创建桌面图标快捷方式")
+        act_shortcut.triggered.connect(self.create_shortcut_requested.emit)
 
         act_dir = menu.addAction("📂 打开桌宠目录")
         act_dir.triggered.connect(self.open_project_dir_requested.emit)

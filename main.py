@@ -212,6 +212,7 @@ class PetController(QObject):
         self.tray.reload_pools_requested.connect(self._reload_pools)
         self.tray.goodnight_requested.connect(self._trigger_goodnight_diary)
         self.tray.open_diary_requested.connect(lambda: os.startfile(str(self.memory.ensure_diary_markdown())))
+        self.tray.create_shortcut_requested.connect(self._create_desktop_shortcut)
         self.tray.open_project_dir_requested.connect(lambda: os.startfile(str(PROJECT_ROOT)))
         self.tray.mode_selected.connect(self._set_proactive_mode)
         self.tray.scale_selected.connect(self.pet.set_scale)
@@ -960,6 +961,17 @@ class PetController(QObject):
             self.anim_pool.set_emotion("开心")
             self.pet.show_bubble(msg, self._reply_bubble_ms(msg))
             self.tts.speak(msg, "开心")
+
+    def _create_desktop_shortcut(self) -> None:
+        try:
+            from tools.create_shortcut import create_pet_shortcuts
+
+            paths = create_pet_shortcuts(PROJECT_ROOT, desktop=True, project_dir=True)
+            names = "、".join(p.parent.name or str(p.parent) for p in paths)
+            self.pet.show_bubble("已在桌面和项目目录创建好带头像的「猫猫桌宠」快捷方式啦～", 4200)
+            self.tray.notify("快捷方式已创建", f"已生成带猫猫图标的快捷方式（{names}），可直接固定到任务栏。")
+        except Exception as exc:
+            self.pet.show_bubble(f"创建快捷方式失败：{exc.__class__.__name__}", 4200)
 
     def _open_settings(self) -> None:
         dlg = SettingsDialog(self.cfg_mgr.config, self.cfg_mgr.secrets, self.pet)
