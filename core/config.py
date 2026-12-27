@@ -38,8 +38,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "jpeg_quality": 78,
         "audio_enabled": True,
         "audio_chunk_sec": 6.0,
-        "balanced_cooldown_sec": 40,
-        "talkative_cooldown_sec": 15,
+        "balanced_cooldown_sec": 90,
+        "talkative_cooldown_sec": 20,
         "privacy_keywords": [
             "微信",
             "WeChat",
@@ -226,6 +226,7 @@ class AppConfig:
         self.secrets_path = self.data_dir / "secrets.json"
         self.config: dict[str, Any] = {}
         self.secrets: dict[str, str] = {}
+        self._config_mtime: float = 0.0
         self.reload()
 
     def reload(self) -> None:
@@ -267,10 +268,38 @@ class AppConfig:
                     raw_sec = loaded
         merged_sec = deep_merge(DEFAULT_SECRETS, raw_sec)
         self.secrets = {k: str(v or "") for k, v in merged_sec.items()}
+        try:
+            self._config_mtime = self.config_path.stat().st_mtime if self.config_path.exists() else 0.0
+        except OSError:
+            self._config_mtime = 0.0
+
+    def sync_external_tts_config(self) -> None:
+        """Hot-pick up external tts.colab_endpoint updates (e.g. from catgirl-cloud) without clobbering."""
+        try:
+            if not self.config_path.exists():
+                return
+            mtime = self.config_path.stat().st_mtime
+            if mtime <= self._config_mtime:
+                return
+            with open(self.config_path, "r", encoding="utf-8") as fh:
+                loaded = json.load(fh)
+            if isinstance(loaded, dict) and isinstance(loaded.get("tts"), dict):
+                disk_tts = loaded["tts"]
+                mem_tts = self.config.setdefault("tts", {})
+                for key in ("colab_endpoint", "colab_timeout_sec", "colab_auto_shutdown"):
+                    if key in disk_tts:
+                        mem_tts[key] = disk_tts[key]
+            self._config_mtime = mtime
+        except Exception:
+            pass
 
     def save_config(self) -> None:
         """Persist config.json atomically."""
         atomic_write_json(self.config_path, self.config)
+        try:
+            self._config_mtime = self.config_path.stat().st_mtime
+        except OSError:
+            pass
 
     def save_secrets(self) -> None:
         """Persist secrets.json atomically."""

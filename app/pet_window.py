@@ -1344,12 +1344,14 @@ class SettingsDialog(QDialog):
         self.scene_phash_spin.setToolTip("画面剧烈切镜超过此值会提前看一眼，越小越敏感（默认 18）")
 
         self.bal_cool_spin = QSpinBox()
-        self.bal_cool_spin.setRange(15, 180)
-        self.bal_cool_spin.setValue(int(watch.get("balanced_cooldown_sec", 40)))
+        self.bal_cool_spin.setRange(15, 300)
+        self.bal_cool_spin.setValue(int(watch.get("balanced_cooldown_sec", 90)))
+        self.bal_cool_spin.setToolTip("克制陪伴档每次说完闭嘴后的最少安静间隔（秒），平淡片段还会自动跳过")
 
         self.talk_cool_spin = QSpinBox()
-        self.talk_cool_spin.setRange(8, 90)
-        self.talk_cool_spin.setValue(int(watch.get("talkative_cooldown_sec", 15)))
+        self.talk_cool_spin.setRange(8, 120)
+        self.talk_cool_spin.setValue(int(watch.get("talkative_cooldown_sec", 20)))
+        self.talk_cool_spin.setToolTip("话痨解说档每次说完闭嘴后的最少安静间隔（秒）")
 
         self.privacy_kw_edit = QLineEdit("，".join(watch.get("privacy_keywords", [])))
         self.privacy_kw_edit.setToolTip("窗口标题包含任意关键词时自动暂停陪看截屏与收音，支持中英文逗号分隔")

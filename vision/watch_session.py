@@ -159,6 +159,15 @@ class WatchSession(QObject):
         self._last_spoken_ts = now - 15.0
         self._last_eval_ts = now - 8.0
 
+    def mark_spoken_completed(self) -> None:
+        """Reset commentary cooldown anchor when TTS finishes speaking so cooldown measures true quiet time."""
+        with self._lock:
+            if not self._active:
+                return
+            now = time.monotonic()
+            if now > self._last_spoken_ts:
+                self._last_spoken_ts = now
+
     def start(self, win: WindowInfo, enable_audio: bool = True, enable_vision: bool = False) -> None:
         """Start watching the selected target window."""
         if self._active:
@@ -524,12 +533,12 @@ class WatchSession(QObject):
             return
 
         spoken_cooldown = (
-            float(watch_cfg.get("talkative_cooldown_sec", 15))
+            float(watch_cfg.get("talkative_cooldown_sec", 20))
             if mode == "talkative"
-            else float(watch_cfg.get("balanced_cooldown_sec", 40))
+            else float(watch_cfg.get("balanced_cooldown_sec", 90))
         )
         skip_retry = float(watch_cfg.get("skip_retry_sec", 10.0))
-        eval_gap = min(skip_retry, 6.0) if mode == "talkative" else max(4.0, skip_retry)
+        eval_gap = min(skip_retry, 8.0) if mode == "talkative" else max(15.0, skip_retry)
 
         now = time.monotonic()
         if (now - self._last_spoken_ts) < max(8.0, spoken_cooldown):
@@ -575,6 +584,7 @@ class WatchSession(QObject):
                 recent_comments,
                 frame_snapshots,
                 int(watch_cfg.get("jpeg_quality", 82)),
+                mode,
             ),
             daemon=True,
         ).start()
@@ -588,6 +598,7 @@ class WatchSession(QObject):
         recent_comments: list[str],
         frame_snapshots: list[tuple[float, Any]] | None = None,
         jpeg_quality: int = 82,
+        proactive_mode: str = "balanced",
     ) -> None:
         try:
             frames_list = frame_snapshots or []
@@ -617,14 +628,24 @@ class WatchSession(QObject):
             if recent_comments:
                 obs_lines.append("你刚刚已经吐槽过的句子（别重复）：" + " | ".join(recent_comments))
 
+            if proactive_mode == "talkative":
+                pacing_rule = (
+                    "4. 当前为【话痨解说档】：遇到有梗、好笑、操作亮眼、情绪到位或有反差的瞬间，就自然短评 1 句（严格控制在 30 字以内，开头直接带裸情绪标签如 [吐槽] [开心] [惊讶] [思考] [委屈]，不要加反引号、星号或成堆 emoji，不要写两三句长篇大论）；\n"
+                    "5. 如果只是纯过场、重复画面或没什么新鲜点，请直接只回复 [跳过]。"
+                )
+            else:
+                pacing_rule = (
+                    "4. 当前为【克制陪伴档】：默认保持安静陪看！请非常挑剔——平淡过场、普通对话、常规走路/交代背景等 70%～80% 的时刻都请直接只回复 [跳过]，不要为了显得在看而硬挤一句话！\n"
+                    "5. 只有出现明显反转、高燃名场面、强烈笑点或情绪高潮时，才像真朋友一样轻轻接 1 句精炼短评（严格控制在 25 字以内、最多 1 个句子，开头直接带裸情绪标签如 [吐槽] [开心] [惊讶] [思考] [委屈]，不要加反引号、星号或成堆 emoji）。"
+                )
+
             extra_inst = (
-                "你现在正坐在用户旁边一起看上面这个视频，处于后台持续观察模式——宁缺毋滥，不需要每次都硬夸或硬凑一句！\n"
+                "你现在正坐在用户旁边一起看上面这个视频，处于后台持续观察模式——宁缺毋滥，不要打断用户看正片的沉浸感！\n"
                 "请先判断现在是不是有意思、值得开口的瞬间：\n"
                 "1. 请以【正片画面、人物微表情/动作变化与主线台词】为主，弹幕仅作偶尔轻度点缀，不要连续几轮只围绕弹幕玩梗。\n"
                 "2. 请优先以当前窗口标题作为片名锚点，不要把上一部视频或历史热记忆里的片名套用到当前视频上。\n"
                 "3. 听到的具体数字/倒计时/年份若不太确定，请用自然模糊表述（如“倒计时”“关键读数”），避免复述听偏的精确数字。\n"
-                "4. 只有出现明显搞笑、反转、名场面、情绪高潮、细节反差或高能操作时，才像真朋友一样精准自然短评 1～2 句（35字以内，开头直接带裸情绪标签如 [吐槽] [开心] [惊讶] [思考] [委屈]，不要加反引号或星号，也不要堆 emoji）；\n"
-                "5. 如果只是平淡过渡、普通讲解、看不出明显亮点或没啥好接的，请务必只回复 [跳过]，保持安静继续看。"
+                + pacing_rule
             )
             prompt = "\n".join(obs_lines)
             epoch_iso = self._watch_epoch_iso

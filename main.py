@@ -90,7 +90,7 @@ class PetController(QObject):
         self.tts = TTSEngine(
             PROJECT_ROOT / "assets" / "phrase_cache",
             PROJECT_ROOT / "data" / "temp_audio",
-            lambda: (self.cfg_mgr.config, self.cfg_mgr.secrets),
+            self._get_live_tts_cfg,
             self,
         )
         self.proactive = ProactiveManager(lambda: self.cfg_mgr.get("proactive", "mode", "balanced"), self)
@@ -289,7 +289,12 @@ class PetController(QObject):
         else:
             self.pet.show_bubble("我上线啦！右键打开「设置」填好 API Key 就能陪你聊咯～", 6500)
 
+    def _get_live_tts_cfg(self) -> tuple[dict, dict]:
+        self.cfg_mgr.sync_external_tts_config()
+        return self.cfg_mgr.config, self.cfg_mgr.secrets
+
     def _colab_base_and_headers(self) -> tuple[str, dict[str, str]]:
+        self.cfg_mgr.sync_external_tts_config()
         tts_url = str(self.cfg_mgr.get("tts", "colab_endpoint", "") or "").strip()
         if not tts_url:
             return "", {}
@@ -369,6 +374,7 @@ class PetController(QObject):
         self._suppress_speak_posture = False
         if not was_suppressed:
             self.anim_pool.set_speaking(False)
+        self.watch_session.mark_spoken_completed()
         self.watch_session.set_audio_suppressed(False)
         self.pet.bubble.set_speech_hold(False, min_tail_ms=3500)
 
@@ -1024,6 +1030,7 @@ class PetController(QObject):
         self.pet.show_bubble(f"已切换为：{MODE_LABELS.get(mode, mode)}", 3200)
 
     def _save_window_state(self, x: int, y: int, scale: float) -> None:
+        self.cfg_mgr.sync_external_tts_config()
         self.cfg_mgr.config["window"]["x"] = x
         self.cfg_mgr.config["window"]["y"] = y
         self.cfg_mgr.config["window"]["scale"] = round(scale, 2)
