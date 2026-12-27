@@ -1,4 +1,4 @@
-"""OpenAI-compatible LLM client with emotion tag parsing and graceful error fallback."""
+"""OpenAI-compatible and Google Vertex AI / Gemini native REST LLM client with emotion tag parsing."""
 
 from __future__ import annotations
 
@@ -9,10 +9,206 @@ import os
 from pathlib import Path
 import re
 import threading
+import time
 from typing import Any
 from urllib.parse import urlparse
 
 import httpx
+
+VERTEX_COMMON_MODELS: tuple[str, ...] = (
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-pro",
+    "gemini-2.0-flash",
+    "gemini-2.0-flash-lite",
+)
+
+
+def is_gemini_native_url(base_url: str) -> bool:
+    """Return True if base_url targets Google Vertex AI or Gemini native generateContent REST API."""
+    raw = (base_url or "").strip().lower()
+    if not raw:
+        return False
+    parsed = urlparse(raw if "://" in raw else f"https://{raw}")
+    host = (parsed.hostname or "").lower()
+    path = (parsed.path or "").lower()
+    if "aiplatform.googleapis.com" in host:
+        return "/endpoints/openapi" not in path
+    if "generativelanguage.googleapis.com" in host:
+        return "/openai" not in path
+    return False
+
+
+def build_gemini_endpoint(base_url: str, model: str) -> str:
+    """Build a valid Vertex AI or Gemini generateContent endpoint URL from flexible user input."""
+    raw = (base_url or "").strip().rstrip("/")
+    clean_model = (model or "").strip()
+    if clean_model.startswith("models/"):
+        clean_model = clean_model[len("models/") :]
+    if ":generateContent" in raw or ":streamGenerateContent" in raw:
+        return raw
+    parsed = urlparse(raw if "://" in raw else f"https://{raw}")
+    host = (parsed.hostname or "").lower()
+    path = (parsed.path or "").rstrip("/")
+
+    if "aiplatform.googleapis.com" in host:
+        if path.endswith("/publishers/google/models") or path.endswith("/models"):
+            return f"{raw}/{clean_model}:generateContent"
+        if "/publishers/google/models/" in path:
+            return f"{raw}:generateContent"
+        if "/projects/" in path and "/locations/" in path:
+            return f"{raw}/publishers/google/models/{clean_model}:generateContent"
+        if path in ("", "/v1", "/v1beta1"):
+            prefix = raw if path else f"{raw}/v1"
+            return f"{prefix}/publishers/google/models/{clean_model}:generateContent"
+        return f"{raw}/{clean_model}:generateContent"
+
+    # generativelanguage.googleapis.com native REST
+    if path.endswith("/models"):
+        return f"{raw}/{clean_model}:generateContent"
+    if "/models/" in path:
+        return f"{raw}:generateContent"
+    prefix = raw if path else f"{raw}/v1beta"
+    return f"{prefix}/models/{clean_model}:generateContent"
+
+
+def build_gemini_headers(api_key: str) -> dict[str, str]:
+    """Use x-goog-api-key for Google API keys (AQ./AIza.) and Bearer for OAuth2 access tokens (ya29.)."""
+    headers = {"Content-Type": "application/json"}
+    key = (api_key or "").strip()
+    if not key:
+        return headers
+    if key.startswith("ya29."):
+        headers["Authorization"] = f"Bearer {key}"
+    else:
+        headers["x-goog-api-key"] = key
+    return headers
+
+
+def _openai_content_to_gemini_parts(content: Any) -> list[dict[str, Any]]:
+    """Convert OpenAI message content (str or multimodal list) into Gemini parts."""
+    parts: list[dict[str, Any]] = []
+    if isinstance(content, str):
+        if content.strip():
+            parts.append({"text": content})
+        return parts
+    if isinstance(content, list):
+        for block in content:
+            if isinstance(block, str) and block.strip():
+                parts.append({"text": block})
+                continue
+            if not isinstance(block, dict):
+                continue
+            btype = str(block.get("type") or "").lower()
+            if btype == "text" or ("text" in block and btype != "image_url"):
+                txt = str(block.get("text") or "")
+                if txt.strip():
+                    parts.append({"text": txt})
+            elif btype == "image_url":
+                img_obj = block.get("image_url")
+                img_url = img_obj.get("url", "") if isinstance(img_obj, dict) else str(img_obj or "")
+                m = re.match(r"^data:([^;]+);base64,(.+)$", img_url, re.DOTALL)
+                if m:
+                    parts.append(
+                        {
+                            "inlineData": {
+                                "mimeType": m.group(1).strip(),
+                                "data": m.group(2).strip(),
+                            }
+                        }
+                    )
+    return parts
+
+
+def convert_openai_messages_to_gemini_payload(
+    messages: list[dict[str, Any]],
+    temperature: float | None = None,
+    max_tokens: int | None = None,
+    json_mode: bool = False,
+    model: str = "",
+) -> dict[str, Any]:
+    """Translate OpenAI chat messages & options into Vertex AI / Gemini generateContent JSON payload."""
+    system_texts: list[str] = []
+    contents: list[dict[str, Any]] = []
+
+    for msg in messages:
+        role_raw = str(msg.get("role") or "user").strip().lower()
+        content = msg.get("content")
+        if role_raw in ("system", "developer"):
+            parts = _openai_content_to_gemini_parts(content)
+            for p in parts:
+                if "text" in p and p["text"].strip():
+                    system_texts.append(p["text"].strip())
+            continue
+
+        gem_role = "model" if role_raw == "assistant" else "user"
+        parts = _openai_content_to_gemini_parts(content)
+        if not parts:
+            continue
+        if contents and contents[-1]["role"] == gem_role:
+            contents[-1]["parts"].extend(parts)
+        else:
+            contents.append({"role": gem_role, "parts": parts})
+
+    if not contents:
+        contents = [{"role": "user", "parts": [{"text": "你好"}]}]
+
+    gen_cfg: dict[str, Any] = {}
+    if temperature is not None:
+        gen_cfg["temperature"] = float(temperature)
+    if max_tokens is not None:
+        # Leave headroom for Gemini 2.5 thinking tokens if the model thinks internally
+        eff_max = int(max_tokens)
+        if "2.5" in (model or "") and eff_max < 512:
+            eff_max = max(eff_max, 512)
+        gen_cfg["maxOutputTokens"] = eff_max
+    if json_mode:
+        gen_cfg["responseMimeType"] = "application/json"
+
+    payload: dict[str, Any] = {"contents": contents}
+    if system_texts:
+        payload["systemInstruction"] = {"parts": [{"text": "\n\n".join(system_texts)}]}
+    if gen_cfg:
+        payload["generationConfig"] = gen_cfg
+    return payload
+
+
+def _extract_gemini_response(data: dict[str, Any]) -> tuple[str, str, dict[str, int]]:
+    """Extract (content_text, thought_text, normalized_usage) from Gemini generateContent response."""
+    usage_meta = data.get("usageMetadata") if isinstance(data, dict) else None
+    usage: dict[str, int] = {}
+    if isinstance(usage_meta, dict):
+        p_tok = int(usage_meta.get("promptTokenCount") or 0)
+        c_tok = int(usage_meta.get("candidatesTokenCount") or 0)
+        t_tok = int(usage_meta.get("totalTokenCount") or (p_tok + c_tok))
+        usage = {
+            "prompt_tokens": p_tok,
+            "completion_tokens": c_tok,
+            "total_tokens": t_tok,
+        }
+
+    candidates = data.get("candidates") if isinstance(data, dict) else None
+    if not isinstance(candidates, list) or not candidates:
+        return "", "", usage
+
+    first = candidates[0] if isinstance(candidates[0], dict) else {}
+    content_obj = first.get("content") if isinstance(first.get("content"), dict) else {}
+    parts = content_obj.get("parts") if isinstance(content_obj.get("parts"), list) else []
+
+    answer_parts: list[str] = []
+    thought_parts: list[str] = []
+    for p in parts:
+        if not isinstance(p, dict):
+            continue
+        txt = p.get("text")
+        if not isinstance(txt, str) or not txt.strip():
+            continue
+        if p.get("thought") is True:
+            thought_parts.append(txt.strip())
+        else:
+            answer_parts.append(txt.strip())
+
+    return "\n".join(answer_parts).strip(), "\n".join(thought_parts).strip(), usage
 
 VALID_EMOTIONS = ("开心", "吐槽", "思考", "委屈", "困", "惊讶")
 VALID_ACTIONS = (
@@ -336,6 +532,81 @@ class LLMClient:
         timeout_sec = float(chat.get("timeout_sec", 30))
         return base_url, model, api_key, temperature, max_tokens, timeout_sec
 
+    def _post_chat_completion(
+        self,
+        base_url: str,
+        api_key: str,
+        model: str,
+        messages: list[dict[str, Any]],
+        *,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        timeout_sec: float = 30.0,
+        json_mode: bool = False,
+        extra_opts: dict[str, Any] | None = None,
+    ) -> tuple[int, str, str, str]:
+        """Unified HTTP POST supporting both OpenAI-compatible and Google Vertex AI / Gemini native REST.
+
+        Returns (status_code, content_text, reasoning_text, raw_error_snippet).
+        """
+        if is_gemini_native_url(base_url):
+            url = build_gemini_endpoint(base_url, model)
+            headers = build_gemini_headers(api_key)
+            payload = convert_openai_messages_to_gemini_payload(
+                messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                json_mode=json_mode,
+                model=model,
+            )
+            resp = self._http.post(url, headers=headers, json=payload, timeout=timeout_sec)
+            if resp.status_code == 400 and json_mode:
+                gen_cfg = payload.get("generationConfig")
+                if isinstance(gen_cfg, dict) and "responseMimeType" in gen_cfg:
+                    gen_cfg.pop("responseMimeType", None)
+                    resp = self._http.post(url, headers=headers, json=payload, timeout=timeout_sec)
+            if resp.status_code >= 400:
+                return resp.status_code, "", "", resp.text[:220].replace("\n", " ")
+            data = resp.json()
+            content_text, thought_text, usage = _extract_gemini_response(data)
+            record_usage(model, usage)
+            return resp.status_code, content_text, thought_text, ""
+
+        url = f"{base_url}/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "model": model,
+            "messages": messages,
+        }
+        if temperature is not None:
+            payload["temperature"] = temperature
+        if max_tokens is not None:
+            payload["max_tokens"] = max_tokens
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
+        if extra_opts:
+            payload.update(extra_opts)
+
+        resp = self._http.post(url, headers=headers, json=payload, timeout=timeout_sec)
+        if resp.status_code == 400 and (extra_opts or json_mode):
+            retry_payload = {
+                k: v
+                for k, v in payload.items()
+                if k not in ("reasoning_effort", "thinking", "response_format")
+            }
+            resp = self._http.post(url, headers=headers, json=retry_payload, timeout=timeout_sec)
+        if resp.status_code >= 400:
+            return resp.status_code, "", "", resp.text[:220].replace("\n", " ")
+        data = resp.json()
+        record_usage(model, data.get("usage"))
+        choice = data["choices"][0]
+        msg = choice.get("message") or {}
+        content_text, reasoning_text = _extract_message_content(msg)
+        return resp.status_code, content_text, reasoning_text, ""
+
     def chat_with_action(
         self,
         messages: list[dict[str, str]],
@@ -351,29 +622,24 @@ class LLMClient:
                 "还没有填 API Key 呢！右键点我打开「设置」把密钥填好，或者写进 data/secrets.json，我就能陪你说话啦。",
             )
 
-        url = f"{base_url}/chat/completions"
-        payload = {
-            "model": model,
-            "messages": messages,
-            "temperature": temperature if temperature_override is None else temperature_override,
-            "max_tokens": max_tokens if max_tokens_override is None else max_tokens_override,
-        }
-        headers = {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        }
         try:
-            resp = self._http.post(url, headers=headers, json=payload, timeout=timeout_sec)
-            if resp.status_code == 401:
-                return None, "委屈", "API Key 好像没通过认证（401），检查一下设置里的密钥和 Base URL 吧。"
-            if resp.status_code == 429:
+            status, content, reasoning, detail = self._post_chat_completion(
+                base_url,
+                api_key,
+                model,
+                messages,
+                temperature=temperature if temperature_override is None else temperature_override,
+                max_tokens=max_tokens if max_tokens_override is None else max_tokens_override,
+                timeout_sec=timeout_sec,
+            )
+            if status in (401, 403):
+                return None, "委屈", f"API Key 好像没通过认证（HTTP {status}），检查一下设置里的密钥、项目权限和 Base URL 吧。"
+            if status == 429:
                 return None, "委屈", "请求太快或者额度到上限了（429），稍微缓几秒再喊我～"
-            if resp.status_code >= 400:
-                detail = resp.text[:120].replace("\n", " ")
-                return None, "委屈", f"模型接口报错了（HTTP {resp.status_code}）：{detail}"
-            data = resp.json()
-            record_usage(model, data.get("usage"))
-            content = data["choices"][0]["message"]["content"]
+            if status >= 400:
+                return None, "委屈", f"模型接口报错了（HTTP {status}）：{detail[:120]}"
+            if not content and reasoning:
+                content = _summarize_reasoning_fallback(reasoning, max_chars=120)
             return parse_action_and_emotion(content)
         except httpx.TimeoutException:
             return None, "委屈", "刚刚等模型回话超时了，要不看下网络或代理是不是晃了一下？"
@@ -476,59 +742,42 @@ class LLMClient:
         elif any(tag in model_low for tag in ("glm-4.6v", "glm-4.5v", "glm-4.1v")):
             extra_opts["thinking"] = {"type": "disabled"}
 
-        payload: dict[str, Any] = {
-            "model": model,
-            "messages": [
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": prompt_text},
-                        {
-                            "type": "image_url",
-                            "image_url": {
-                                "url": f"data:image/jpeg;base64,{b64}",
-                                "detail": detail,
-                            },
+        mm_messages: list[dict[str, Any]] = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt_text},
+                    {
+                        "type": "image_url",
+                        "image_url": {
+                            "url": f"data:image/jpeg;base64,{b64}",
+                            "detail": detail,
                         },
-                    ],
-                }
-            ],
-            "temperature": 0.2,
-            "max_tokens": effective_max_tokens,
-            **extra_opts,
-        }
-        headers = {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        }
+                    },
+                ],
+            }
+        ]
         try:
-            resp = self._http.post(
-                f"{base_url}/chat/completions", headers=headers, json=payload, timeout=timeout_sec
+            status, desc, reasoning, detail_err = self._post_chat_completion(
+                base_url,
+                api_key,
+                model,
+                mm_messages,
+                temperature=0.2,
+                max_tokens=effective_max_tokens,
+                timeout_sec=timeout_sec,
+                extra_opts=extra_opts,
             )
-            if resp.status_code == 400 and extra_opts:
-                retry_payload = {
-                    k: v for k, v in payload.items() if k not in ("reasoning_effort", "thinking")
-                }
-                resp = self._http.post(
-                    f"{base_url}/chat/completions", headers=headers, json=retry_payload, timeout=timeout_sec
-                )
-            if resp.status_code == 401:
-                return False, "视觉眼 API Key 认证失败（401），检查一下「大脑与视觉」设置吧。"
-            if resp.status_code == 429:
+            if status in (401, 403):
+                return False, f"视觉眼 API Key 认证失败（HTTP {status}），检查一下「大脑与视觉」设置吧。"
+            if status == 429:
                 return False, "视觉眼请求太快或额度上限了（429），稍微缓一下。"
-            if resp.status_code >= 400:
-                detail_err = resp.text[:120].replace("\n", " ")
-                return False, f"视觉眼接口报错（HTTP {resp.status_code}）：{detail_err}"
-            data = resp.json()
-            record_usage(model, data.get("usage"))
-            choice = data["choices"][0]
-            msg = choice.get("message") or {}
-            desc, reasoning = _extract_message_content(msg)
+            if status >= 400:
+                return False, f"视觉眼接口报错（HTTP {status}）：{detail_err[:120]}"
             if not desc and reasoning:
                 desc = _summarize_reasoning_fallback(reasoning, max_chars=120)
             if not desc:
-                finish_reason = choice.get("finish_reason") or "unknown"
-                return False, f"视觉眼这次没说出画面内容（finish_reason={finish_reason}）。"
+                return False, "视觉眼这次没说出画面内容。"
             return True, desc
         except httpx.TimeoutException:
             return False, "视觉眼看图超时啦，网络可能波动了一下。"
@@ -582,36 +831,19 @@ class LLMClient:
         elif any(tag in model_low for tag in ("glm-4.6v", "glm-4.5v", "glm-4.1v")):
             extra_opts["thinking"] = {"type": "disabled"}
 
-        payload: dict[str, Any] = {
-            "model": model,
-            "messages": mm_messages,
-            "temperature": temperature,
-            "max_tokens": effective_max_tokens,
-            **extra_opts,
-        }
-        headers = {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        }
         try:
             v_timeout = max(timeout_sec, 25.0)
-            resp = self._http.post(
-                f"{base_url}/chat/completions", headers=headers, json=payload, timeout=v_timeout
+            status, content_text, _, _ = self._post_chat_completion(
+                base_url,
+                api_key,
+                model,
+                mm_messages,
+                temperature=temperature,
+                max_tokens=effective_max_tokens,
+                timeout_sec=v_timeout,
+                extra_opts=extra_opts,
             )
-            if resp.status_code == 400 and extra_opts:
-                retry_payload = {
-                    k: v for k, v in payload.items() if k not in ("reasoning_effort", "thinking")
-                }
-                resp = self._http.post(
-                    f"{base_url}/chat/completions", headers=headers, json=retry_payload, timeout=v_timeout
-                )
-            if resp.status_code >= 400:
-                return "跳过", ""
-            data = resp.json()
-            record_usage(model, data.get("usage"))
-            msg = data["choices"][0].get("message") or {}
-            content_text, _ = _extract_message_content(msg)
-            if not content_text:
+            if status >= 400 or not content_text:
                 return "跳过", ""
             return parse_emotion_reply(content_text)
         except Exception:
@@ -629,29 +861,18 @@ class LLMClient:
         use_json_format: bool = True,
     ) -> str:
         """Send JSON-mode chat request with automatic fallback if provider rejects response_format."""
-        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-        payload: dict[str, Any] = {
-            "model": model,
-            "messages": [{"role": "user", "content": prompt}],
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-        }
-        if use_json_format:
-            payload["response_format"] = {"type": "json_object"}
-        resp = self._http.post(
-            f"{base_url}/chat/completions", headers=headers, json=payload, timeout=timeout_sec
+        status, content_text, _, _ = self._post_chat_completion(
+            base_url,
+            api_key,
+            model,
+            [{"role": "user", "content": prompt}],
+            temperature=temperature,
+            max_tokens=max_tokens,
+            timeout_sec=timeout_sec,
+            json_mode=use_json_format,
         )
-        if resp.status_code == 400 and "response_format" in payload:
-            payload.pop("response_format", None)
-            resp = self._http.post(
-                f"{base_url}/chat/completions", headers=headers, json=payload, timeout=timeout_sec
-            )
-        if resp.status_code >= 400:
+        if status >= 400:
             return ""
-        data = resp.json()
-        record_usage(model, data.get("usage"))
-        msg = data["choices"][0].get("message") or {}
-        content_text, _ = _extract_message_content(msg)
         return content_text
 
     def summarize_for_shared_context(
@@ -898,6 +1119,8 @@ def _detect_provider_meta(base_url: str) -> tuple[str, str, str]:
         return "dashscope", "通义千问·百炼", "https://bailian.console.aliyun.com/"
     if "api.openai.com" in host:
         return "openai", "OpenAI", "https://platform.openai.com/settings/organization/billing/overview"
+    if "aiplatform.googleapis.com" in host:
+        return "vertex", "Google Vertex AI", "https://console.cloud.google.com/billing"
     if "generativelanguage.googleapis.com" in host:
         return "gemini", "Google Gemini", "https://aistudio.google.com/spend"
     return "custom", host or "自定义服务商", ""
@@ -1012,12 +1235,13 @@ def query_provider_balance_detail(base_url: str, api_key: str) -> dict[str, str]
             res["level"] = "warn"
             return res
 
-        if pid in ("bigmodel", "dashscope", "openai", "gemini"):
+        if pid in ("bigmodel", "dashscope", "openai", "gemini", "vertex"):
             hints = {
                 "bigmodel": "平台未公开 Key 查余额接口（Flash 免费 · 右侧可进控制台）",
                 "dashscope": "推理 Key 无账单权限（右侧可直达百炼控制台）",
                 "openai": "官方推理 Key 不开放余额接口（右侧可进控制台）",
                 "gemini": "官方 Key 不开放余额接口（右侧可进控制台）",
+                "vertex": "Google Cloud 赠金/账单请在右侧控制台查看（本地照常统计用量）",
             }
             res["text"] = hints[pid]
             res["level"] = "muted"
@@ -1064,3 +1288,91 @@ def query_provider_balance(base_url: str, api_key: str) -> str:
     """Backward-compatible text wrapper for query_provider_balance_detail."""
     detail = query_provider_balance_detail(base_url, api_key)
     return f"{detail['provider']}：{detail['text']}"
+
+
+def test_llm_endpoint(base_url: str, model: str, api_key: str, label: str = "模型") -> tuple[str, str]:
+    """Probe OpenAI-compatible or Vertex AI / Gemini native endpoint and return (kind, message)."""
+    clean_url = (base_url or "").strip().rstrip("/")
+    clean_model = (model or "").strip()
+    clean_key = (api_key or "").strip()
+    t0 = time.monotonic()
+    try:
+        if is_gemini_native_url(clean_url):
+            endpoint = build_gemini_endpoint(clean_url, clean_model)
+            headers = build_gemini_headers(clean_key)
+            payload = convert_openai_messages_to_gemini_payload(
+                [{"role": "user", "content": "hi"}],
+                max_tokens=16,
+                model=clean_model,
+            )
+            with httpx.Client(timeout=14.0) as client:
+                resp = client.post(endpoint, headers=headers, json=payload)
+            proto = "Vertex AI / Gemini 原生"
+        else:
+            headers = {"Content-Type": "application/json"}
+            if clean_key:
+                headers["Authorization"] = f"Bearer {clean_key}"
+            payload = {
+                "model": clean_model,
+                "messages": [{"role": "user", "content": "hi"}],
+                "max_tokens": 8,
+            }
+            with httpx.Client(timeout=12.0) as client:
+                resp = client.post(f"{clean_url}/chat/completions", headers=headers, json=payload)
+            proto = "OpenAI 兼容"
+        ms = int((time.monotonic() - t0) * 1000)
+        if resp.status_code < 400:
+            return "info", f"✅ {label}连接成功！\n\n协议：{proto}\n模型：{clean_model}\n耗时：{ms} ms"
+        if resp.status_code in (401, 403):
+            snippet = resp.text.strip().replace("\n", " ")[:160]
+            return "warn", f"❌ 鉴权或权限失败（HTTP {resp.status_code}）：请检查 {label} API Key、项目账单绑定或区域权限。\n{snippet}"
+        if resp.status_code == 404:
+            return "warn", f"❌ 接口或模型不存在（HTTP 404）：请核对 Base URL 和模型名 `{clean_model}`。"
+        snippet = resp.text.strip().replace("\n", " ")[:180]
+        return "warn", f"❌ 返回异常（HTTP {resp.status_code}）：\n{snippet}"
+    except httpx.TimeoutException:
+        return "warn", "❌ 请求超时（>14s），请检查网络或代理设置。"
+    except Exception as exc:
+        return "warn", f"❌ 连接失败（{exc.__class__.__name__}）：{exc}"
+
+
+def fetch_llm_models(base_url: str, api_key: str) -> tuple[str, Any]:
+    """Fetch model IDs from OpenAI-compatible /models or return curated Gemini list for Vertex AI."""
+    clean_url = (base_url or "").strip().rstrip("/")
+    clean_key = (api_key or "").strip()
+    try:
+        if is_gemini_native_url(clean_url):
+            parsed = urlparse(clean_url if "://" in clean_url else f"https://{clean_url}")
+            host = (parsed.hostname or "").lower()
+            if "generativelanguage.googleapis.com" in host:
+                prefix = clean_url if parsed.path.rstrip("/") else f"{clean_url}/v1beta"
+                models_url = prefix if prefix.endswith("/models") else f"{prefix}/models"
+                with httpx.Client(timeout=8.0) as client:
+                    resp = client.get(models_url, headers=build_gemini_headers(clean_key))
+                if resp.status_code < 400:
+                    raw_models = resp.json().get("models") or []
+                    ids = sorted(
+                        {
+                            str(m.get("name") or "").replace("models/", "").strip()
+                            for m in raw_models
+                            if isinstance(m, dict) and "gemini" in str(m.get("name") or "").lower()
+                        }
+                    )
+                    if ids:
+                        return "ok", ids
+            return "ok", list(VERTEX_COMMON_MODELS)
+
+        with httpx.Client(timeout=8.0) as client:
+            resp = client.get(
+                f"{clean_url}/models",
+                headers={"Authorization": f"Bearer {clean_key}"},
+            )
+        if resp.status_code >= 400:
+            return "warn", f"接口返回 HTTP {resp.status_code}：\n{resp.text[:200]}"
+        data = resp.json().get("data") or []
+        ids = sorted({str(item.get("id") or "").strip() for item in data if item.get("id")})
+        if not ids:
+            return "info", "接口返回了空的模型列表。"
+        return "ok", ids
+    except Exception as exc:
+        return "warn", f"拉取模型列表出错：{exc}"

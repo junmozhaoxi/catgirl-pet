@@ -51,7 +51,13 @@ from app.animation_pool import AnimationPool
 from audio.hotkeys import normalize_key_name
 from audio.recorder import list_input_devices
 from audio.tts import TTSEngine
-from core.llm_client import load_usage_stats, query_provider_balance_detail, reset_usage_stats
+from core.llm_client import (
+    fetch_llm_models,
+    load_usage_stats,
+    query_provider_balance_detail,
+    reset_usage_stats,
+    test_llm_endpoint,
+)
 from core.proactive import MODE_LABELS, MODES
 from vision.screen_capture import WindowInfo, list_capturable_windows
 
@@ -85,17 +91,20 @@ MODEL_PRESETS = (
     "deepseek-v4-pro",
     "deepseek-chat",
     "deepseek-reasoner",
-    "Qwen/Qwen2.5-72B-Instruct",
     "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-pro",
+    "Qwen/Qwen2.5-72B-Instruct",
     "gpt-4.1-mini",
 )
 VISION_MODEL_PRESETS = (
     "glm-5.3-flash",
     "glm-4v-flash",
     "glm-4.6v-flash",
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
     "Qwen/Qwen2.5-VL-7B-Instruct",
     "Qwen/Qwen2.5-VL-32B-Instruct",
-    "gemini-2.5-flash-lite",
     "gpt-4.1-mini",
 )
 
@@ -844,6 +853,18 @@ class SettingsDialog(QDialog):
 
         self.provider_preset_combo = QComboBox()
         self.provider_preset_combo.addItem("选择服务商预设（自动填 Base URL）...", "")
+        self.provider_preset_combo.addItem(
+            "Google Vertex AI (API Key · 港区/赠金直连)",
+            "https://aiplatform.googleapis.com/v1/publishers/google/models",
+        )
+        self.provider_preset_combo.addItem(
+            "Google Vertex AI (指定项目端点模板)",
+            "https://aiplatform.googleapis.com/v1/projects/你的PROJECT_ID/locations/global/publishers/google/models",
+        )
+        self.provider_preset_combo.addItem(
+            "Google AI Studio (OpenAI 兼容)",
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+        )
         self.provider_preset_combo.addItem("DeepSeek (api.deepseek.com)", "https://api.deepseek.com/v1")
         self.provider_preset_combo.addItem("智谱 GLM (open.bigmodel.cn)", "https://open.bigmodel.cn/api/paas/v4")
         self.provider_preset_combo.addItem("通义千问 DashScope", "https://dashscope.aliyuncs.com/compatible-mode/v1")
@@ -1622,32 +1643,7 @@ class SettingsDialog(QDialog):
         res_q: queue.Queue[tuple[str, str]] = queue.Queue()
 
         def _worker() -> None:
-            t0 = time.monotonic()
-            try:
-                headers = {"Content-Type": "application/json"}
-                if api_key:
-                    headers["Authorization"] = f"Bearer {api_key}"
-                payload = {
-                    "model": model,
-                    "messages": [{"role": "user", "content": "hi"}],
-                    "max_tokens": 8,
-                }
-                with httpx.Client(timeout=12.0) as client:
-                    resp = client.post(f"{base_url}/chat/completions", headers=headers, json=payload)
-                ms = int((time.monotonic() - t0) * 1000)
-                if resp.status_code < 400:
-                    res_q.put(("info", f"✅ {label}连接成功！\n\n模型：{model}\n耗时：{ms} ms"))
-                elif resp.status_code == 401:
-                    res_q.put(("warn", f"❌ 鉴权失败（HTTP 401）：请检查 {label} API Key 是否填写正确。"))
-                elif resp.status_code == 404:
-                    res_q.put(("warn", f"❌ 接口或模型不存在（HTTP 404）：请核对 Base URL 和模型名 `{model}`。"))
-                else:
-                    snippet = resp.text.strip().replace("\n", " ")[:180]
-                    res_q.put(("warn", f"❌ 返回异常（HTTP {resp.status_code}）：\n{snippet}"))
-            except httpx.TimeoutException:
-                res_q.put(("warn", "❌ 请求超时（>12s），请检查网络或代理设置。"))
-            except Exception as exc:
-                res_q.put(("warn", f"❌ 连接失败（{exc.__class__.__name__}）：{exc}"))
+            res_q.put(test_llm_endpoint(base_url, model, api_key, label=label))
 
         poll = QTimer(self)
         poll.setInterval(60)
@@ -1694,23 +1690,7 @@ class SettingsDialog(QDialog):
         res_q: queue.Queue[tuple[str, Any]] = queue.Queue()
 
         def _worker() -> None:
-            try:
-                with httpx.Client(timeout=8.0) as client:
-                    resp = client.get(
-                        f"{base_url}/models",
-                        headers={"Authorization": f"Bearer {api_key}"},
-                    )
-                if resp.status_code >= 400:
-                    res_q.put(("warn", f"接口返回 HTTP {resp.status_code}：\n{resp.text[:200]}"))
-                    return
-                data = resp.json().get("data") or []
-                ids = sorted({str(item.get("id") or "").strip() for item in data if item.get("id")})
-                if not ids:
-                    res_q.put(("info", "接口返回了空的模型列表。"))
-                    return
-                res_q.put(("ok", ids))
-            except Exception as exc:
-                res_q.put(("warn", f"请求 `/models` 出错：{exc}"))
+            res_q.put(fetch_llm_models(base_url, api_key))
 
         poll = QTimer(self)
         poll.setInterval(60)
