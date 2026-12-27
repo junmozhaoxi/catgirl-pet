@@ -917,7 +917,11 @@ class PetController(QObject):
         ).start()
 
     def _game_event_llm_worker(self, messages: list[dict[str, str]]) -> None:
-        action, emotion, reply = self.llm.chat_with_action(messages, max_tokens_override=95)
+        action, emotion, reply = self.llm.chat_with_action(
+            messages,
+            max_tokens_override=512,
+            allow_skip_on_empty=True,
+        )
         self._game_event_llm_done.emit(action or "", emotion, reply)
 
     def _on_game_event_llm_done(self, game_action: str, emotion: str, reply: str) -> None:

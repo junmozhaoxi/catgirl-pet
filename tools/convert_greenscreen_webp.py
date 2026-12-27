@@ -138,6 +138,8 @@ def convert_to_transparent_webp(
     src_w, src_h = probe_video_size(input_video)
     if crop is None and src_w == 360 and src_h == 640:
         crop = "360:530:0:60"
+    elif crop is None and src_w == 720 and src_h == 1280:
+        crop = "720:1060:0:120"
     out_w, out_h = _compute_scaled_size(src_w, src_h, crop, height)
     chroma_hex = (key_hex or detect_green_key_hex(input_video)).lstrip("#")
 

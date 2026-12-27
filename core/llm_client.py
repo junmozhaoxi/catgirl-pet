@@ -286,6 +286,15 @@ def is_skip_reply(raw_text: str) -> bool:
     return bool(SKIP_REPLY_RE.match((raw_text or "").strip()))
 
 
+def _strip_inline_think_blocks(text: str) -> str:
+    """Remove inline <think>...</think> (or unclosed trailing <think>...) blocks from model content."""
+    if not text or "<think" not in text.lower():
+        return text
+    cleaned = re.sub(r"<think\b[^>]*>.*?</think>", "", text, flags=re.IGNORECASE | re.DOTALL)
+    cleaned = re.sub(r"<think\b[^>]*>.*$", "", cleaned, flags=re.IGNORECASE | re.DOTALL)
+    return cleaned.strip()
+
+
 def _extract_message_content(msg: dict[str, Any]) -> tuple[str, str]:
     """Extract (content_text, reasoning_text) from OpenAI-compatible message dicts."""
     raw_content = msg.get("content")
@@ -303,6 +312,7 @@ def _extract_message_content(msg: dict[str, Any]) -> tuple[str, str]:
                 parts.append(block.strip())
         content_text = " ".join(parts).strip()
 
+    content_text = _strip_inline_think_blocks(content_text)
     raw_reasoning = msg.get("reasoning_content")
     reasoning_text = raw_reasoning.strip() if isinstance(raw_reasoning, str) else ""
     return content_text, reasoning_text
@@ -391,6 +401,7 @@ def extract_game_action_tag(raw_text: str) -> tuple[str | None, str]:
             found = act
             break
     cleaned = GAME_ACTION_TAG_RE.sub(" ", text).strip()
+    cleaned = re.sub(r"[\[【]\s*(?:GAME_)?ACTION\s*[:：]?[^\]]*$", "", cleaned, flags=re.IGNORECASE).strip()
     cleaned = re.sub(r"\s{2,}", " ", cleaned)
     return found, cleaned
 
@@ -612,6 +623,7 @@ class LLMClient:
         messages: list[dict[str, str]],
         max_tokens_override: int | None = None,
         temperature_override: float | None = None,
+        allow_skip_on_empty: bool = False,
     ) -> tuple[str | None, str, str]:
         """Send chat completion request and return (action, emotion, clean_reply) without raising."""
         base_url, model, api_key, temperature, max_tokens, timeout_sec = self._build_params()
@@ -622,15 +634,26 @@ class LLMClient:
                 "还没有填 API Key 呢！右键点我打开「设置」把密钥填好，或者写进 data/secrets.json，我就能陪你说话啦。",
             )
 
+        eff_temp = temperature if temperature_override is None else temperature_override
+        eff_max = max_tokens if max_tokens_override is None else max_tokens_override
+        extra_opts: dict[str, Any] = {}
+        model_low = model.lower()
+        if model_low.startswith("glm-5"):
+            eff_max = max(eff_max, 1024)
+            extra_opts["reasoning_effort"] = "low"
+        elif any(tag in model_low for tag in ("glm-4.6", "glm-4.5", "glm-4.1")):
+            extra_opts["thinking"] = {"type": "disabled"}
+
         try:
             status, content, reasoning, detail = self._post_chat_completion(
                 base_url,
                 api_key,
                 model,
                 messages,
-                temperature=temperature if temperature_override is None else temperature_override,
-                max_tokens=max_tokens if max_tokens_override is None else max_tokens_override,
+                temperature=eff_temp,
+                max_tokens=eff_max,
                 timeout_sec=timeout_sec,
+                extra_opts=extra_opts or None,
             )
             if status in (401, 403):
                 return None, "委屈", f"API Key 好像没通过认证（HTTP {status}），检查一下设置里的密钥、项目权限和 Base URL 吧。"
@@ -638,8 +661,31 @@ class LLMClient:
                 return None, "委屈", "请求太快或者额度到上限了（429），稍微缓几秒再喊我～"
             if status >= 400:
                 return None, "委屈", f"模型接口报错了（HTTP {status}）：{detail[:120]}"
-            if not content and reasoning:
-                content = _summarize_reasoning_fallback(reasoning, max_chars=120)
+
+            # Never leak raw internal reasoning_content into spoken dialogue!
+            # If a thinking model exhausted max_tokens before emitting final content:
+            # - passive ambient/game events silently skip;
+            # - interactive user turns retry once with a larger token budget.
+            if not content:
+                if allow_skip_on_empty:
+                    return None, "跳过", ""
+                if reasoning:
+                    retry_max = max(eff_max * 2, 1024)
+                    r_status, r_content, _, _ = self._post_chat_completion(
+                        base_url,
+                        api_key,
+                        model,
+                        messages,
+                        temperature=eff_temp,
+                        max_tokens=retry_max,
+                        timeout_sec=timeout_sec,
+                        extra_opts=extra_opts or None,
+                    )
+                    if r_status < 400 and r_content:
+                        content = r_content
+                if not content:
+                    return None, "思考", "唔，刚才走神卡壳了一下，再说一遍嘛～"
+
             return parse_action_and_emotion(content)
         except httpx.TimeoutException:
             return None, "委屈", "刚刚等模型回话超时了，要不看下网络或代理是不是晃了一下？"
