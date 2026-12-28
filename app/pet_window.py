@@ -87,22 +87,26 @@ SCALE_PRESETS = (
     ("超大 (140%)", 1.40),
 )
 MODEL_PRESETS = (
+    "gemini-3.8-flash",
+    "gemini-3.5-flash",
+    "gemini-3-flash-preview",
+    "gemini-3.1-pro-preview",
+    "gemini-3.1-flash-lite",
     "deepseek-flash",
     "deepseek-v4-pro",
     "deepseek-chat",
     "deepseek-reasoner",
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
-    "gemini-2.5-pro",
     "Qwen/Qwen2.5-72B-Instruct",
     "gpt-4.1-mini",
 )
 VISION_MODEL_PRESETS = (
+    "gemini-3.8-flash",
+    "gemini-3.5-flash",
+    "gemini-3-flash-preview",
+    "gemini-3.1-flash-lite",
     "glm-5.3-flash",
     "glm-4v-flash",
     "glm-4.6v-flash",
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
     "Qwen/Qwen2.5-VL-7B-Instruct",
     "Qwen/Qwen2.5-VL-32B-Instruct",
     "gpt-4.1-mini",
@@ -854,7 +858,7 @@ class SettingsDialog(QDialog):
         self.provider_preset_combo = QComboBox()
         self.provider_preset_combo.addItem("选择服务商预设（自动填 Base URL）...", "")
         self.provider_preset_combo.addItem(
-            "Google Vertex AI (API Key · 港区/赠金直连)",
+            "Google Vertex AI (港区/赠金直连 · 服务账号 JSON / ADC / Key)",
             "https://aiplatform.googleapis.com/v1/publishers/google/models",
         )
         self.provider_preset_combo.addItem(
@@ -905,9 +909,12 @@ class SettingsDialog(QDialog):
 
         self.chat_key_edit = QLineEdit(str(secrets.get("chat_api_key", "")))
         self.chat_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        self.chat_key_edit.setPlaceholderText("仅保存至本地 data/secrets.json")
+        self.chat_key_edit.setPlaceholderText("API Key、Vertex 服务账号 .json 路径或填 ADC")
+        self.pick_chat_json_btn = QPushButton("📄 JSON")
+        self.pick_chat_json_btn.setToolTip("选择 Google Vertex AI 服务账号 .json 凭据文件（自动刷新令牌、免手动配 PROJECT_ID）")
+        self.pick_chat_json_btn.clicked.connect(lambda: self._pick_google_cred_json(self.chat_key_edit))
         self.test_chat_btn = QPushButton("⚡ 测试")
-        self.test_chat_btn.setToolTip("测试当前主脑 Base URL、模型名与 API Key 是否连通")
+        self.test_chat_btn.setToolTip("测试当前主脑 Base URL、模型名与 API Key / JSON 凭据是否连通")
         self.test_chat_btn.clicked.connect(
             lambda: self._test_llm_connection(
                 self.base_url_edit, self.model_combo, self.chat_key_edit, self.test_chat_btn, "主脑"
@@ -915,6 +922,7 @@ class SettingsDialog(QDialog):
         )
         chat_key_row = QHBoxLayout()
         chat_key_row.addWidget(self.chat_key_edit, 1)
+        chat_key_row.addWidget(self.pick_chat_json_btn)
         chat_key_row.addWidget(self.test_chat_btn)
 
         self.vision_enabled_cb = QCheckBox("启用独立轻量视觉眼（仅在关键帧变化或按抓屏热键时按需看图）")
@@ -950,9 +958,12 @@ class SettingsDialog(QDialog):
 
         self.vision_key_edit = QLineEdit(str(secrets.get("vision_api_key", "")))
         self.vision_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        self.vision_key_edit.setPlaceholderText("视觉接口密钥（仅存本地 data/secrets.json）")
+        self.vision_key_edit.setPlaceholderText("视觉接口密钥、Vertex 服务账号 .json 路径或填 ADC")
+        self.pick_vision_json_btn = QPushButton("📄 JSON")
+        self.pick_vision_json_btn.setToolTip("选择 Google Vertex AI 服务账号 .json 凭据文件")
+        self.pick_vision_json_btn.clicked.connect(lambda: self._pick_google_cred_json(self.vision_key_edit))
         self.test_vision_btn = QPushButton("⚡ 测试")
-        self.test_vision_btn.setToolTip("测试当前视觉眼 Base URL、模型名与 API Key 是否连通")
+        self.test_vision_btn.setToolTip("测试当前视觉眼 Base URL、模型名与 API Key / JSON 凭据是否连通")
         self.test_vision_btn.clicked.connect(
             lambda: self._test_llm_connection(
                 self.vision_base_edit, self.vision_model_combo, self.vision_key_edit, self.test_vision_btn, "视觉眼"
@@ -960,6 +971,7 @@ class SettingsDialog(QDialog):
         )
         vision_key_row = QHBoxLayout()
         vision_key_row.addWidget(self.vision_key_edit, 1)
+        vision_key_row.addWidget(self.pick_vision_json_btn)
         vision_key_row.addWidget(self.test_vision_btn)
 
         self.vision_detail_combo = QComboBox()
@@ -1625,6 +1637,17 @@ class SettingsDialog(QDialog):
         cfg.setdefault("window", {})["scale"] = round(self.scale_slider.value() / 100.0, 2)
         cfg.setdefault("window", {})["bubble_min_sec"] = round(self.bubble_sec_spin.value(), 1)
         cfg.setdefault("animation", {})["idle_rotate_every"] = self.rotate_every_spin.value()
+
+    def _pick_google_cred_json(self, key_edit: QLineEdit) -> None:
+        start_dir = str(Path(key_edit.text().strip()).parent) if key_edit.text().strip().lower().endswith(".json") else str(Path("data").resolve())
+        p, _ = QFileDialog.getOpenFileName(
+            self,
+            "选择 Google Vertex AI 服务账号 / ADC 凭据 (.json)",
+            start_dir if Path(start_dir).exists() else str(Path.home()),
+            "JSON 凭据文件 (*.json);;所有文件 (*)",
+        )
+        if p:
+            key_edit.setText(p)
 
     def _test_llm_connection(
         self,

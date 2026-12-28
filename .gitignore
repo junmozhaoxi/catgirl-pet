@@ -7,6 +7,7 @@ __pycache__/
 *.lnk
 
 # Personal config, secrets, local memory & session logs
+data/*.json
 data/secrets.json
 data/config.json
 data/memory/

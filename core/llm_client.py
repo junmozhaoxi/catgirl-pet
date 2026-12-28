@@ -16,12 +16,154 @@ from urllib.parse import urlparse
 import httpx
 
 VERTEX_COMMON_MODELS: tuple[str, ...] = (
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
-    "gemini-2.5-pro",
-    "gemini-2.0-flash",
-    "gemini-2.0-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-3.5-flash",
+    "gemini-3-flash-preview",
+    "gemini-3.1-pro-preview",
+    "gemini-3.1-flash-lite",
+    "gemini-4-neon",
+    "gemini-helium",
 )
+
+_GOOGLE_TOKEN_LOCK = threading.Lock()
+# cache_key -> (access_token, expires_at_mono, project_id, cred_type)
+_GOOGLE_TOKEN_CACHE: dict[str, tuple[str, float, str, str]] = {}
+
+
+def _default_adc_path() -> Path | None:
+    env_p = (os.environ.get("GOOGLE_APPLICATION_CREDENTIALS") or "").strip()
+    if env_p:
+        p = Path(env_p)
+        if p.is_file():
+            return p
+    appdata = (os.environ.get("APPDATA") or "").strip()
+    if appdata:
+        p = Path(appdata) / "gcloud" / "application_default_credentials.json"
+        if p.is_file():
+            return p
+    home_p = Path.home() / ".config" / "gcloud" / "application_default_credentials.json"
+    if home_p.is_file():
+        return home_p
+    return None
+
+
+def _load_google_cred_dict(api_key: str) -> tuple[dict[str, Any] | None, str]:
+    """Detect whether api_key is 'ADC', a local Google credential JSON file path, or raw JSON text."""
+    raw = (api_key or "").strip()
+    if not raw:
+        return None, ""
+    if raw.upper() == "ADC":
+        p = _default_adc_path()
+        if p is None:
+            raise RuntimeError(
+                "未找到本地 ADC 凭据文件（%APPDATA%\\gcloud\\application_default_credentials.json），"
+                "请先运行 gcloud auth application-default login 或改选服务账号 JSON 文件。"
+            )
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return data, f"file:{p.resolve()}"
+
+    if raw.startswith("{") and raw.endswith("}"):
+        try:
+            data = json.loads(raw)
+            if isinstance(data, dict) and data.get("type") in ("service_account", "authorized_user"):
+                return data, f"inline:{hash(raw)}"
+        except Exception:
+            return None, ""
+
+    unquoted = raw.strip('"').strip("'")
+    if unquoted.lower().endswith(".json") or os.path.sep in unquoted or "/" in unquoted:
+        p = Path(unquoted)
+        if p.is_file():
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("type") in ("service_account", "authorized_user"):
+                return data, f"file:{p.resolve()}"
+            raise RuntimeError(f"JSON 文件 {p.name} 不是有效的 Google 服务账号或 ADC 凭据（缺少 type 字段）。")
+        if unquoted.lower().endswith(".json"):
+            raise RuntimeError(f"找不到 Google 凭据文件：{unquoted}")
+    return None, ""
+
+
+def _resolve_google_oauth_token(cred: dict[str, Any], cache_key: str) -> tuple[str, str, str]:
+    """Exchange a Google service_account or authorized_user (ADC) credential for a cached OAuth2 access token.
+
+    Returns (access_token, project_id, cred_type).
+    """
+    now = time.monotonic()
+    with _GOOGLE_TOKEN_LOCK:
+        cached = _GOOGLE_TOKEN_CACHE.get(cache_key)
+        if cached and now < cached[1] - 300.0:
+            return cached[0], cached[2], cached[3]
+
+    cred_type = str(cred.get("type") or "").strip()
+    if cred_type == "service_account":
+        try:
+            from google.auth import crypt as ga_crypt
+            from google.auth import jwt as ga_jwt
+        except Exception as exc:
+            raise RuntimeError(
+                f"使用 Vertex AI 服务账号 JSON 需要 google-auth 库（pip install google-auth）：{exc}"
+            ) from exc
+
+        token_uri = str(cred.get("token_uri") or "https://oauth2.googleapis.com/token").strip()
+        client_email = str(cred.get("client_email") or "").strip()
+        project_id = str(cred.get("project_id") or "").strip()
+        if not client_email or not cred.get("private_key"):
+            raise RuntimeError("服务账号 JSON 缺少 client_email 或 private_key 字段。")
+
+        signer = ga_crypt.RSASigner.from_service_account_info(cred)
+        iat = int(time.time())
+        jwt_payload = {
+            "iss": client_email,
+            "scope": "https://www.googleapis.com/auth/cloud-platform",
+            "aud": token_uri,
+            "iat": iat,
+            "exp": iat + 3600,
+        }
+        assertion = ga_jwt.encode(signer, jwt_payload).decode("ascii")
+        with httpx.Client(timeout=15.0) as client:
+            resp = client.post(
+                token_uri,
+                data={
+                    "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+                    "assertion": assertion,
+                },
+            )
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Google 服务账号换取令牌失败（HTTP {resp.status_code}）：{resp.text[:180]}")
+        tok_data = resp.json()
+        access_token = str(tok_data.get("access_token") or "").strip()
+        expires_in = float(tok_data.get("expires_in") or 3600)
+        if not access_token:
+            raise RuntimeError("Google OAuth2 未返回 access_token。")
+        with _GOOGLE_TOKEN_LOCK:
+            _GOOGLE_TOKEN_CACHE[cache_key] = (access_token, time.monotonic() + expires_in, project_id, cred_type)
+        return access_token, project_id, cred_type
+
+    if cred_type == "authorized_user":
+        token_uri = str(cred.get("token_uri") or "https://oauth2.googleapis.com/token").strip()
+        project_id = str(cred.get("quota_project_id") or "").strip()
+        with httpx.Client(timeout=15.0) as client:
+            resp = client.post(
+                token_uri,
+                data={
+                    "grant_type": "refresh_token",
+                    "client_id": str(cred.get("client_id") or ""),
+                    "client_secret": str(cred.get("client_secret") or ""),
+                    "refresh_token": str(cred.get("refresh_token") or ""),
+                },
+            )
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Google ADC 刷新令牌失败（HTTP {resp.status_code}）：{resp.text[:180]}")
+        tok_data = resp.json()
+        access_token = str(tok_data.get("access_token") or "").strip()
+        expires_in = float(tok_data.get("expires_in") or 3600)
+        if not access_token:
+            raise RuntimeError("Google ADC 未返回 access_token。")
+        with _GOOGLE_TOKEN_LOCK:
+            _GOOGLE_TOKEN_CACHE[cache_key] = (access_token, time.monotonic() + expires_in, project_id, cred_type)
+        return access_token, project_id, cred_type
+
+    raise RuntimeError(f"不支持的 Google 凭据类型：{cred_type}")
 
 
 def is_gemini_native_url(base_url: str) -> bool:
@@ -39,12 +181,16 @@ def is_gemini_native_url(base_url: str) -> bool:
     return False
 
 
-def build_gemini_endpoint(base_url: str, model: str) -> str:
+def build_gemini_endpoint(base_url: str, model: str, project_id: str = "") -> str:
     """Build a valid Vertex AI or Gemini generateContent endpoint URL from flexible user input."""
     raw = (base_url or "").strip().rstrip("/")
     clean_model = (model or "").strip()
     if clean_model.startswith("models/"):
         clean_model = clean_model[len("models/") :]
+    if project_id:
+        for placeholder in ("你的PROJECT_ID", "YOUR_PROJECT_ID", "{PROJECT_ID}", "<PROJECT_ID>"):
+            if placeholder in raw:
+                raw = raw.replace(placeholder, project_id)
     if ":generateContent" in raw or ":streamGenerateContent" in raw:
         return raw
     parsed = urlparse(raw if "://" in raw else f"https://{raw}")
@@ -52,6 +198,16 @@ def build_gemini_endpoint(base_url: str, model: str) -> str:
     path = (parsed.path or "").rstrip("/")
 
     if "aiplatform.googleapis.com" in host:
+        if project_id and "/projects/" not in path:
+            scheme = parsed.scheme or "https"
+            netloc = parsed.netloc or host
+            loc = "global"
+            if host != "aiplatform.googleapis.com" and host.endswith("-aiplatform.googleapis.com"):
+                loc = host[: -len("-aiplatform.googleapis.com")] or "global"
+            return (
+                f"{scheme}://{netloc}/v1/projects/{project_id}/locations/{loc}"
+                f"/publishers/google/models/{clean_model}:generateContent"
+            )
         if path.endswith("/publishers/google/models") or path.endswith("/models"):
             return f"{raw}/{clean_model}:generateContent"
         if "/publishers/google/models/" in path:
@@ -72,11 +228,33 @@ def build_gemini_endpoint(base_url: str, model: str) -> str:
     return f"{prefix}/models/{clean_model}:generateContent"
 
 
+def resolve_gemini_request(base_url: str, model: str, api_key: str) -> tuple[str, dict[str, str]]:
+    """Resolve endpoint URL and auth headers for Vertex AI / Gemini (API key, OAuth2 token, Service Account JSON, or ADC)."""
+    cred, cache_key = _load_google_cred_dict(api_key)
+    if cred is not None:
+        access_token, project_id, cred_type = _resolve_google_oauth_token(cred, cache_key)
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {access_token}",
+        }
+        if cred_type == "authorized_user" and project_id:
+            headers["x-goog-user-project"] = project_id
+        return build_gemini_endpoint(base_url, model, project_id=project_id), headers
+    return build_gemini_endpoint(base_url, model), build_gemini_headers(api_key)
+
+
 def build_gemini_headers(api_key: str) -> dict[str, str]:
-    """Use x-goog-api-key for Google API keys (AQ./AIza.) and Bearer for OAuth2 access tokens (ya29.)."""
+    """Use x-goog-api-key for Google API keys (AQ./AIza.) and Bearer for OAuth2 tokens / Service Account / ADC."""
     headers = {"Content-Type": "application/json"}
     key = (api_key or "").strip()
     if not key:
+        return headers
+    cred, cache_key = _load_google_cred_dict(key)
+    if cred is not None:
+        access_token, project_id, cred_type = _resolve_google_oauth_token(cred, cache_key)
+        headers["Authorization"] = f"Bearer {access_token}"
+        if cred_type == "authorized_user" and project_id:
+            headers["x-goog-user-project"] = project_id
         return headers
     if key.startswith("ya29."):
         headers["Authorization"] = f"Bearer {key}"
@@ -157,10 +335,26 @@ def convert_openai_messages_to_gemini_payload(
     if temperature is not None:
         gen_cfg["temperature"] = float(temperature)
     if max_tokens is not None:
-        # Leave headroom for Gemini 2.5 thinking tokens if the model thinks internally
+        # Leave headroom for Gemini 2.5 / 3.x / 4.x thinking tokens and tune thinkingLevel for fast, complete replies
         eff_max = int(max_tokens)
-        if "2.5" in (model or "") and eff_max < 512:
-            eff_max = max(eff_max, 512)
+        m_low = (model or "").lower()
+        is_modern_gemini = (
+            "gemini-3" in m_low
+            or "gemini-4" in m_low
+            or "gemini-helium" in m_low
+            or "gemini-omni" in m_low
+        )
+        if is_modern_gemini:
+            if ("flash" in m_low or "lite" in m_low) and "3.8" not in m_low:
+                gen_cfg["thinkingConfig"] = {"thinkingLevel": "MINIMAL"}
+                if eff_max < 1024:
+                    eff_max = 1024
+            else:
+                gen_cfg["thinkingConfig"] = {"thinkingLevel": "LOW"}
+                if eff_max < 2048:
+                    eff_max = 2048
+        elif "2.5" in m_low and eff_max < 1024:
+            eff_max = 1024
         gen_cfg["maxOutputTokens"] = eff_max
     if json_mode:
         gen_cfg["responseMimeType"] = "application/json"
@@ -561,8 +755,7 @@ class LLMClient:
         Returns (status_code, content_text, reasoning_text, raw_error_snippet).
         """
         if is_gemini_native_url(base_url):
-            url = build_gemini_endpoint(base_url, model)
-            headers = build_gemini_headers(api_key)
+            url, headers = resolve_gemini_request(base_url, model, api_key)
             payload = convert_openai_messages_to_gemini_payload(
                 messages,
                 temperature=temperature,
@@ -571,11 +764,23 @@ class LLMClient:
                 model=model,
             )
             resp = self._http.post(url, headers=headers, json=payload, timeout=timeout_sec)
-            if resp.status_code == 400 and json_mode:
+            if resp.status_code == 400:
                 gen_cfg = payload.get("generationConfig")
-                if isinstance(gen_cfg, dict) and "responseMimeType" in gen_cfg:
-                    gen_cfg.pop("responseMimeType", None)
+                if isinstance(gen_cfg, dict) and ("responseMimeType" in gen_cfg or "thinkingConfig" in gen_cfg):
+                    if json_mode:
+                        gen_cfg.pop("responseMimeType", None)
+                    err_low = resp.text.lower()
+                    if "thinking" in err_low:
+                        tc = gen_cfg.get("thinkingConfig")
+                        if isinstance(tc, dict) and tc.get("thinkingLevel") == "MINIMAL":
+                            gen_cfg["thinkingConfig"] = {"thinkingLevel": "LOW"}
+                            gen_cfg["maxOutputTokens"] = max(int(gen_cfg.get("maxOutputTokens") or 0), 2048)
+                        else:
+                            gen_cfg.pop("thinkingConfig", None)
                     resp = self._http.post(url, headers=headers, json=payload, timeout=timeout_sec)
+                    if resp.status_code == 400 and "thinking" in resp.text.lower() and "thinkingConfig" in gen_cfg:
+                        gen_cfg.pop("thinkingConfig", None)
+                        resp = self._http.post(url, headers=headers, json=payload, timeout=timeout_sec)
             if resp.status_code >= 400:
                 return resp.status_code, "", "", resp.text[:220].replace("\n", " ")
             data = resp.json()
@@ -1344,8 +1549,7 @@ def test_llm_endpoint(base_url: str, model: str, api_key: str, label: str = "模
     t0 = time.monotonic()
     try:
         if is_gemini_native_url(clean_url):
-            endpoint = build_gemini_endpoint(clean_url, clean_model)
-            headers = build_gemini_headers(clean_key)
+            endpoint, headers = resolve_gemini_request(clean_url, clean_model, clean_key)
             payload = convert_openai_messages_to_gemini_payload(
                 [{"role": "user", "content": "hi"}],
                 max_tokens=16,
@@ -1353,6 +1557,15 @@ def test_llm_endpoint(base_url: str, model: str, api_key: str, label: str = "模
             )
             with httpx.Client(timeout=14.0) as client:
                 resp = client.post(endpoint, headers=headers, json=payload)
+                if resp.status_code == 400 and "thinking" in resp.text.lower():
+                    gen_cfg = payload.get("generationConfig")
+                    if isinstance(gen_cfg, dict) and "thinkingConfig" in gen_cfg:
+                        if gen_cfg["thinkingConfig"].get("thinkingLevel") == "MINIMAL":
+                            gen_cfg["thinkingConfig"] = {"thinkingLevel": "LOW"}
+                            gen_cfg["maxOutputTokens"] = max(int(gen_cfg.get("maxOutputTokens") or 0), 2048)
+                        else:
+                            gen_cfg.pop("thinkingConfig", None)
+                        resp = client.post(endpoint, headers=headers, json=payload)
             proto = "Vertex AI / Gemini 原生"
         else:
             headers = {"Content-Type": "application/json"}
@@ -1390,6 +1603,26 @@ def fetch_llm_models(base_url: str, api_key: str) -> tuple[str, Any]:
         if is_gemini_native_url(clean_url):
             parsed = urlparse(clean_url if "://" in clean_url else f"https://{clean_url}")
             host = (parsed.hostname or "").lower()
+            if "aiplatform.googleapis.com" in host:
+                list_url = "https://aiplatform.googleapis.com/v1beta1/publishers/google/models?pageSize=200"
+                with httpx.Client(timeout=10.0) as client:
+                    resp = client.get(list_url, headers=build_gemini_headers(clean_key))
+                if resp.status_code < 400:
+                    raw_models = resp.json().get("publisherModels") or resp.json().get("models") or []
+                    skip_tags = ("tts", "transcribe", "embedding", "image", "live-translate", "nano-banana", "native-audio")
+                    ids = sorted(
+                        {
+                            str(m.get("name") or "").split("/")[-1].strip()
+                            for m in raw_models
+                            if isinstance(m, dict)
+                            and "gemini" in str(m.get("name") or "").lower()
+                            and not any(t in str(m.get("name") or "").lower() for t in skip_tags)
+                        },
+                        reverse=True,
+                    )
+                    if ids:
+                        return "ok", ids
+                return "ok", list(VERTEX_COMMON_MODELS)
             if "generativelanguage.googleapis.com" in host:
                 prefix = clean_url if parsed.path.rstrip("/") else f"{clean_url}/v1beta"
                 models_url = prefix if prefix.endswith("/models") else f"{prefix}/models"
